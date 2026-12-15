@@ -41,6 +41,7 @@ internal sealed partial class Renderer
         var caption = Val(table.Element(W + "tblPr")?.Element(W + "tblCaption"));
         if (!string.IsNullOrWhiteSpace(caption)) result.Add(new XElement("caption", caption));
         ReportTableStyle(table);
+        AddStyleClass(result, Val(table.Element(W + "tblPr")?.Element(W + "tblStyle")));
         var state = new TableState(table, ++tableCount);
         MeasureGrid(state);
         ResolveTableSections(state);

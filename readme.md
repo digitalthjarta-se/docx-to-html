@@ -10,7 +10,7 @@ dotnet run --project src/DocxToHtml.Cli -- input.docx --output output.zip --mode
 dotnet run --project src/DocxToHtml.Cli -- input.docx --mode inline --stdout > output.html
 ```
 
-`--mode files` is the default and writes HTML and, when needed, an `output.assets` directory. `--mode inline` embeds images as data URLs; `--mode zip` writes an archive containing `index.html`, assets and `report.json`. `--full-document` adds HTML5 scaffolding; `--language` and `--title` supply optional document metadata. `--semantic-formatting` maps bold/italic to `strong`/`em`; otherwise they are inert metadata. `--no-inference` disables heading, typed-list and table inference. Existing files are not overwritten unless `--overwrite` is given. Diagnostics go to stderr; `--stdout` requires inline mode. Exit codes: 0 success (including warnings), 1 conversion/export error, 2 invalid invocation.
+`--mode files` is the default and writes HTML and, when needed, an `output.assets` directory. `--mode inline` embeds images as data URLs; `--mode zip` writes an archive containing `index.html`, assets and `report.json`. `--full-document` adds HTML5 scaffolding; `--language` and `--title` supply optional document metadata. `--semantic-formatting` maps bold/italic to `strong`/`em`; otherwise they are inert metadata. `--no-inference` disables heading, typed-list and table inference. `--style-classes map.json` adds CSS classes from Word style names (see Style classes). Existing files are not overwritten unless `--overwrite` is given. Diagnostics go to stderr; `--stdout` requires inline mode. Exit codes: 0 success (including warnings), 1 conversion/export error, 2 invalid invocation.
 
 ## Library
 
@@ -44,6 +44,16 @@ Formatting is represented by a curated set of `data-docx-*` attributes: style, a
 For character styles with known meaning, set `InlineStyleMappings` to map Word style IDs to `InlineSemanticStyle.Strong`, `Emphasis`, or both. The closest mapped style in the inheritance chain wins; `None` explicitly suppresses an inherited mapping. These mappings are independent of `SemanticBoldItalic`, which also maps visually bold or italic runs.
 
 `data-docx-size` retains Word's half-point value; color is an RGB hex value where resolved. Breaks use `data-docx-break="page"` or `"column"`, paragraph page-break-before uses `data-docx-page-break-before`, and section wrappers have `data-docx-section` and, when supplied, `data-docx-section-break`.
+
+### Style classes
+
+`ConversionOptions.StyleClassMappings` maps Word style names to CSS class names. The CLI takes the same map as a JSON file with `--style-classes map.json`; library callers can use `StyleClassMap.Parse(json)`.
+
+```json
+{ "Heading 1": "title", "Fakta ruta": "fact-box", "Viktigt ord": "key-term", "Prislista": "prices" }
+```
+
+A key matches a style's name as stored in the document or its style ID, ignoring case and whitespace, so `"Heading 1"`, `"heading 1"` and `"Heading1"` are the same key. In Swedish Word, built-in styles are stored under English names (`heading 1`) with localized IDs (`Rubrik1`), so both `"Heading 1"` and `"Rubrik 1"` work. Paragraph styles (including the default paragraph style) put the class on the paragraph or heading element, character styles on the run's `span`, and table styles on `table`. Only the style applied directly is mapped; inherited (`basedOn`) styles are not. A value may hold several space-separated classes. The converter adds `class` attributes only; it generates no CSS. `data-docx-style` is still emitted. A key that matches no style in the document gives an Info diagnostic `STYLE_CLASS_UNMATCHED`. Empty keys or values, duplicate keys and values containing quotes, `<`, `>`, `&` or control characters are rejected with `ArgumentException` (CLI exit code 2).
 
 ### Diagnostics
 

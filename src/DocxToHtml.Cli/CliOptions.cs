@@ -24,6 +24,7 @@ internal sealed class CliOptions
         ["--mode"] = (o, value) => o.Mode = value,
         ["--title"] = (o, value) => o.Title = value,
         ["--language"] = (o, value) => o.Language = value,
+        ["--style-classes"] = (o, value) => o.StyleClasses = value,
     };
 
     public string Input { get; private set; } = "";
@@ -37,6 +38,8 @@ internal sealed class CliOptions
     public bool Stdout { get; private set; }
     public bool Infer { get; private set; } = true;
     public bool SemanticFormatting { get; private set; }
+    public string? StyleClasses { get; private set; }
+    private IReadOnlyDictionary<string, string>? StyleClassMappings { get; set; }
 
     private bool HasInput { get; set; }
 
@@ -52,11 +55,12 @@ internal sealed class CliOptions
             else options.SetInput(args[i]);
         }
         if (!options.IsValid()) throw new ArgumentException("Invalid arguments.");
+        options.LoadStyleClasses();
         return options;
     }
 
     public static void PrintUsage() => Console.Error.WriteLine(
-        "Usage: docx-to-html INPUT.docx --output PATH [--mode files|inline|zip] [--full-document] [--title TITLE] [--language LANG] [--report PATH] [--overwrite] [--no-inference] [--semantic-formatting]\n" +
+        "Usage: docx-to-html INPUT.docx --output PATH [--mode files|inline|zip] [--full-document] [--title TITLE] [--language LANG] [--report PATH] [--overwrite] [--no-inference] [--semantic-formatting] [--style-classes MAP.json]\n" +
         "       docx-to-html INPUT.docx --stdout --mode inline");
 
     public ConversionOptions ToConversionOptions() => new()
@@ -65,13 +69,26 @@ internal sealed class CliOptions
         InferTypedLists = Infer,
         InferListContinuations = Infer,
         InferTableSemantics = Infer,
-        SemanticBoldItalic = SemanticFormatting
+        SemanticBoldItalic = SemanticFormatting,
+        StyleClassMappings = StyleClassMappings
     };
 
     public ExportOptions ToExportOptions() => new() { FullDocument = FullDocument, Language = Language, Title = Title, Overwrite = Overwrite };
 
     private static string NextValue(string[] args, ref int index) =>
         ++index < args.Length ? args[index] : throw new ArgumentException("Missing option value.");
+
+    private void LoadStyleClasses()
+    {
+        if (StyleClasses is null) return;
+        string json;
+        try { json = File.ReadAllText(StyleClasses); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            throw new ArgumentException("Cannot read style class map: " + ex.Message, ex);
+        }
+        StyleClassMappings = StyleClassMap.Parse(json);
+    }
 
     private void SetInput(string argument)
     {
