@@ -44,12 +44,13 @@ public class NumberingTests
     }
 
     [Fact]
-    public void NumberedExplicitHeadingRetainsBothSemantics()
+    public void NumberedExplicitHeadingKeepsNumberAsText()
     {
         var numbers = $"<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\"><w:lvl w:ilvl=\"0\"><w:numFmt w:val=\"decimal\"/></w:lvl></w:abstractNum><w:num w:numId=\"4\"><w:abstractNumId w:val=\"0\"/></w:num></w:numbering>";
         var xml = Wrap("<w:p><w:pPr><w:outlineLvl w:val=\"1\"/><w:numPr><w:numId w:val=\"4\"/></w:numPr></w:pPr><w:r><w:t>Heading</w:t></w:r></w:p>");
         var doc = Html(new Converter().ConvertXml(xml, [Part("word/numbering.xml", numbers)]).Html);
-        Assert.Equal("Heading", doc.QuerySelector("ol > li > h2")?.TextContent);
+        Assert.Empty(doc.QuerySelectorAll("ol"));
+        Assert.Equal("1. Heading", doc.QuerySelector("h2")?.TextContent);
     }
 
     [Fact]

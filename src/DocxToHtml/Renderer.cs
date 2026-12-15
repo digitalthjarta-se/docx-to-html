@@ -23,7 +23,7 @@ internal sealed partial class Renderer
 
     private static readonly HashSet<XName> HiddenBookmarkContainers = [W + "del", W + "moveFrom", W + "txbxContent"];
     private static readonly HashSet<XName> OmittedElements =
-        [W + "footnoteReference", W + "endnoteReference", W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
+        [W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
     private static readonly HashSet<XName> HeaderFooterReferences = [W + "headerReference", W + "footerReference"];
 
     private readonly Dictionary<string, byte[]> parts;
@@ -36,7 +36,7 @@ internal sealed partial class Renderer
     private readonly HashSet<string> reportedStyleCycles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<XElement>> styleChains = new(StringComparer.Ordinal);
     private readonly Dictionary<(XElement Cell, string Group), List<XElement>> tablePropertyCache = [];
-    private readonly Dictionary<string, XElement> relationships = new(StringComparer.Ordinal);
+    private Dictionary<string, XElement> relationships;
     private readonly HashSet<string> bookmarks = new(StringComparer.Ordinal);
     private readonly HashSet<string> reservedIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> bookmarkIds = new(StringComparer.Ordinal);
@@ -64,19 +64,23 @@ internal sealed partial class Renderer
         this.token = token;
         var slash = mainPart.LastIndexOf('/');
         var folder = slash < 0 ? "" : mainPart[..(slash + 1)];
-        LoadRelationships(folder + "_rels/" + mainPart[(slash + 1)..] + ".rels");
+        relationships = LoadRelationships(mainPart);
         LoadStyles(RelatedXml("styles", folder + "styles.xml"));
         LoadStyleClasses();
         numbering = RelatedXml("numbering", folder + "numbering.xml");
         theme = RelatedXml("theme", folder + "theme/theme1.xml");
+        LoadNotes(folder);
     }
 
-    private void LoadRelationships(string relationshipPart)
+    private Dictionary<string, XElement> LoadRelationships(string part)
     {
-        var root = PartXml(relationshipPart);
-        if (root is null) return;
+        var result = new Dictionary<string, XElement>(StringComparer.Ordinal);
+        var slash = part.LastIndexOf('/');
+        var root = PartXml(part[..(slash + 1)] + "_rels/" + part[(slash + 1)..] + ".rels");
+        if (root is null) return result;
         foreach (var relationship in root.Elements(Rel + "Relationship"))
-            if ((string?)relationship.Attribute("Id") is { } id) relationships.TryAdd(id, relationship);
+            if ((string?)relationship.Attribute("Id") is { } id) result.TryAdd(id, relationship);
+        return result;
     }
 
     private void LoadStyles(XElement? styleRoot)
@@ -101,16 +105,19 @@ internal sealed partial class Renderer
     private XElement? PartXml(string name) => parts.TryGetValue(name, out var bytes)
         ? Parse(bytes, options).Root : null;
 
-    private XElement? RelatedXml(string kind, string fallback)
+    private XElement? RelatedXml(string kind, string fallback) =>
+        RelatedPartName(kind, fallback) is { } name ? PartXml(name) : null;
+
+    private string? RelatedPartName(string kind, string fallback)
     {
         var relationship = relationships.Values.FirstOrDefault(e => HasRelationshipType(e, kind));
-        if (relationship is null) return PartXml(fallback);
+        if (relationship is null) return fallback;
         if (IsExternal(relationship))
         {
             Warn("RELATIONSHIP_UNSUPPORTED", $"External {kind} part was ignored.");
             return null;
         }
-        try { return PartXml(ResolvePart(mainPart, (string?)relationship.Attribute("Target") ?? "")); }
+        try { return ResolvePart(mainPart, (string?)relationship.Attribute("Target") ?? ""); }
         catch (InvalidDataException)
         {
             Warn("RELATIONSHIP_UNSUPPORTED", $"Invalid {kind} relationship was ignored.");
@@ -135,12 +142,14 @@ internal sealed partial class Renderer
     public ConversionResult Convert(XElement root)
     {
         IndexSiblings(root);
-        AssignBookmarkIds(root);
+        AssignBookmarkIds([root, .. noteParts.Select(n => n.Root)]);
         var body = DocumentBody(root);
         var blocks = BodyBlocks(body);
         bodyBlocks = blocks.ToHashSet();
         bodyHeadingRanks = FindHeadings(blocks).ToDictionary(pair => blocks[pair.Key], pair => pair.Value);
         var output = RenderBody(body, blocks);
+        RenderNotes(output);
+        RemoveEmptyElements(output);
         ValidateTableMappings();
         ReportUnmatchedStyleClasses();
         ReportOmittedContent(root);
@@ -165,9 +174,11 @@ internal sealed partial class Renderer
         }
     }
 
-    private void AssignBookmarkIds(XElement root)
+    private void AssignBookmarkIds(IReadOnlyList<XElement> roots)
     {
-        var names = VisibleBookmarkNames(root);
+        var referenced = ReferencedBookmarkText(roots);
+        var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal)
+            .Where(name => !IsHiddenBookmark(name) || referenced.Contains(name, StringComparison.Ordinal)).ToList();
         foreach (var name in names.Where(IsPlainIdentifier))
         {
             bookmarkIds[name] = name;
@@ -182,6 +193,14 @@ internal sealed partial class Renderer
         .Select(e => (string?)e.Attribute(W + "name"))
         .Where(name => !string.IsNullOrEmpty(name)).Cast<string>()
         .Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>Word hides bookmarks whose names start with an underscore (_Hlk, _GoBack, _Toc, _Ref).</summary>
+    private static bool IsHiddenBookmark(string name) => name.StartsWith('_');
+
+    /// <summary>Hyperlink anchors and field instructions that may refer to a bookmark by name.</summary>
+    private static string ReferencedBookmarkText(IEnumerable<XElement> roots) => string.Join("\n", roots.SelectMany(root =>
+        root.DescendantsAndSelf().SelectMany(e => e.Name == W + "instrText" ? [e.Value] :
+            new[] { (string?)e.Attribute(W + "anchor"), (string?)e.Attribute(W + "instr") }.OfType<string>())));
 
     private static bool IsPlainIdentifier(string name) => !name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
 

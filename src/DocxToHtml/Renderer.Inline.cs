@@ -12,7 +12,8 @@ internal sealed partial class Renderer
     [
         W + "del", W + "moveFrom", W + "commentRangeStart", W + "commentRangeEnd", W + "commentReference", W + "delText",
         W + "lastRenderedPageBreak", W + "bookmarkEnd", W + "proofErr", W + "permStart", W + "permEnd", W + "sdtPr",
-        W + "smartTagPr", W + "footnoteReference", W + "endnoteReference", W + "txbxContent"
+        W + "smartTagPr", W + "txbxContent",
+        W + "footnoteRef", W + "endnoteRef", W + "separator", W + "continuationSeparator"
     ];
     private static readonly Dictionary<XName, string> SpecialCharacters = new()
     {
@@ -59,6 +60,7 @@ internal sealed partial class Renderer
         if (BreakElements.Contains(node.Name)) parent.Add(Break(node));
         else if (node.Name == W + "bookmarkStart") AddBookmark(parent, node);
         else if (ImageElements.Contains(node.Name)) Image(parent, node);
+        else if (NoteKinds.TryGetValue(node.Name, out var kind)) NoteReference(parent, node, kind);
         else return false;
         return true;
     }
@@ -279,6 +281,7 @@ internal sealed partial class Renderer
     {
         var name = (string?)source.Attribute(W + "name");
         if (string.IsNullOrEmpty(name)) return;
+        if (!bookmarkIds.ContainsKey(name)) return;
         if (bookmarks.Add(name)) parent.Add(new XElement("span", new XAttribute("id", bookmarkIds[name])));
         else Warn("BOOKMARK_DUPLICATE", "A duplicate bookmark name was ignored.", source);
     }
