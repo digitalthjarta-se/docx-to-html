@@ -4,6 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <PackageId>Digitalthjarta.DocxToHtml</PackageId>
   </PropertyGroup>
 
   <ItemGroup>

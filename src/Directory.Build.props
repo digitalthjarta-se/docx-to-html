@@ -1,0 +1,21 @@
+<Project>
+  <!-- NuGet package metadata shared by the packable projects under src/. -->
+  <PropertyGroup>
+    <Authors>digitalthjarta</Authors>
+    <Description>Converts Word documents (DOCX/WordprocessingML) to semantic HTML without Word, network access, inline styles or generated CSS.</Description>
+    <PackageTags>docx;word;openxml;html;converter;semantic-html;accessibility</PackageTags>
+    <PackageReadmeFile>readme.md</PackageReadmeFile>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+
+    <!-- Version comes from the release tag (dotnet pack -p:Version=x.y.z). This is the local fallback. -->
+    <Version>0.0.0-dev</Version>
+
+    <!-- The repository is private: keep its URL and source links out of the public packages. -->
+    <PublishRepositoryUrl>false</PublishRepositoryUrl>
+    <EnableSourceLink>false</EnableSourceLink>
+  </PropertyGroup>
+
+  <ItemGroup Condition="'$(IsPackable)' != 'false'">
+    <None Include="$(MSBuildThisFileDirectory)..\readme.md" Pack="true" PackagePath="\" Visible="false" />
+  </ItemGroup>
+</Project>

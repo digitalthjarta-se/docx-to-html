@@ -483,3 +483,6 @@ $RECYCLE.BIN/
 
 # Example documents (that might be private)
 /examples/
+
+# Claude skill /release (matched by [Rr]elease/ above)
+!/.claude/skills/release/
