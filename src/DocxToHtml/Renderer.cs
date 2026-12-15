@@ -23,7 +23,7 @@ internal sealed partial class Renderer
 
     private static readonly HashSet<XName> HiddenBookmarkContainers = [W + "del", W + "moveFrom", W + "txbxContent"];
     private static readonly HashSet<XName> OmittedElements =
-        [W + "footnoteReference", W + "endnoteReference", W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
+        [W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
     private static readonly HashSet<XName> HeaderFooterReferences = [W + "headerReference", W + "footerReference"];
 
     private readonly Dictionary<string, byte[]> parts;
@@ -134,13 +134,17 @@ internal sealed partial class Renderer
 
     public ConversionResult Convert(XElement root)
     {
-        IndexSiblings(root);
-        AssignBookmarkIds(root);
+        LoadNotes(root);
+        var roots = NoteRoots.Prepend(root).ToList();
+        foreach (var part in roots) IndexSiblings(part);
+        AssignBookmarkIds(roots);
+        NumberNotes(root);
         var body = DocumentBody(root);
         var blocks = BodyBlocks(body);
         bodyBlocks = blocks.ToHashSet();
         bodyHeadingRanks = FindHeadings(blocks).ToDictionary(pair => blocks[pair.Key], pair => pair.Value);
         var output = RenderBody(body, blocks);
+        RenderNotes(output);
         ValidateTableMappings();
         ReportUnmatchedStyleClasses();
         ReportOmittedContent(root);
@@ -165,9 +169,9 @@ internal sealed partial class Renderer
         }
     }
 
-    private void AssignBookmarkIds(XElement root)
+    private void AssignBookmarkIds(List<XElement> roots)
     {
-        var names = VisibleBookmarkNames(root);
+        var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal).ToList();
         foreach (var name in names.Where(IsPlainIdentifier))
         {
             bookmarkIds[name] = name;
