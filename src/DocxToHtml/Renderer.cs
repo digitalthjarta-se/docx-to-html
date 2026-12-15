@@ -66,6 +66,7 @@ internal sealed partial class Renderer
         var folder = slash < 0 ? "" : mainPart[..(slash + 1)];
         LoadRelationships(folder + "_rels/" + mainPart[(slash + 1)..] + ".rels");
         LoadStyles(RelatedXml("styles", folder + "styles.xml"));
+        LoadStyleClasses();
         numbering = RelatedXml("numbering", folder + "numbering.xml");
         theme = RelatedXml("theme", folder + "theme/theme1.xml");
     }
@@ -141,6 +142,7 @@ internal sealed partial class Renderer
         bodyHeadingRanks = FindHeadings(blocks).ToDictionary(pair => blocks[pair.Key], pair => pair.Value);
         var output = RenderBody(body, blocks);
         ValidateTableMappings();
+        ReportUnmatchedStyleClasses();
         ReportOmittedContent(root);
         if (HasHeadersOrFooters(root)) Warn("HEADER_FOOTER_OMITTED", "Headers and footers are not converted.");
         return new ConversionResult(HtmlWriter.Write(output.Nodes()), output, assets.Values, diagnostics);
@@ -269,6 +271,9 @@ internal sealed partial class Renderer
         inferenceWork += amount;
         if (inferenceWork > options.MaxInferenceWork) throw new InvalidDataException("Inference work limit exceeded.");
     }
+
+    private void Info(string code, string message) =>
+        diagnostics.Add(new(code, DiagnosticSeverity.Info, message, mainPart));
 
     private void Warn(string code, string message, XElement? element = null) =>
         diagnostics.Add(new(code, DiagnosticSeverity.Warning, message, mainPart, element is null ? null : ElementPath(element)));

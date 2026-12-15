@@ -63,6 +63,25 @@ public class CliTests
             failedProcess.WaitForExit();
             Assert.Equal(1, failedProcess.ExitCode);
 
+            var map = Path.Combine(directory, "classes.json");
+            File.WriteAllText(map, "{\"Normal\": \"body\"}");
+            var classStart = new ProcessStartInfo("dotnet") { RedirectStandardOutput = true, RedirectStandardError = true };
+            foreach (var arg in new[] { dll, input, "--mode", "inline", "--stdout", "--style-classes", map }) classStart.ArgumentList.Add(arg);
+            using var classProcess = Process.Start(classStart)!;
+            _ = classProcess.StandardOutput.ReadToEnd();
+            var classErrors = classProcess.StandardError.ReadToEnd();
+            classProcess.WaitForExit();
+            Assert.Equal(0, classProcess.ExitCode);
+            Assert.Contains("STYLE_CLASS_UNMATCHED", classErrors);
+
+            File.WriteAllText(map, "not json");
+            var badMap = new ProcessStartInfo("dotnet") { RedirectStandardError = true };
+            foreach (var arg in new[] { dll, input, "--mode", "inline", "--stdout", "--style-classes", map }) badMap.ArgumentList.Add(arg);
+            using var badMapProcess = Process.Start(badMap)!;
+            Assert.Contains("Style class map", badMapProcess.StandardError.ReadToEnd());
+            badMapProcess.WaitForExit();
+            Assert.Equal(2, badMapProcess.ExitCode);
+
             var invalid = new ProcessStartInfo("dotnet") { RedirectStandardError = true };
             invalid.ArgumentList.Add(dll);
             using var invalidProcess = Process.Start(invalid)!;

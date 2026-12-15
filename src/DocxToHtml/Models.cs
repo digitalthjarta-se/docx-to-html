@@ -38,6 +38,7 @@ public sealed record ConversionOptions
     public IReadOnlyDictionary<int, TableMapping>? TableMappings { get; init; }
     public bool SemanticBoldItalic { get; init; }
     public IReadOnlyDictionary<string, InlineSemanticStyle>? InlineStyleMappings { get; init; }
+    public IReadOnlyDictionary<string, string>? StyleClassMappings { get; init; }
     public long MaxPackageBytes { get; init; } = 100 * 1024 * 1024;
     public long MaxXmlCharacters { get; init; } = 10 * 1024 * 1024;
     public int MaxParts { get; init; } = 1000;

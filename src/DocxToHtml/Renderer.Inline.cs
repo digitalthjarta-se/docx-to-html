@@ -253,6 +253,7 @@ internal sealed partial class Renderer
         AddAttribute(attributes, "data-docx-font", ResolveFont(RunProperty(run, paragraph, "rFonts"), run));
         AddAttribute(attributes, "lang", Val(RunProperty(run, paragraph, "lang")));
         if (IsOn(RunProperty(run, paragraph, "rtl"))) attributes.Add(new XAttribute("dir", "rtl"));
+        AddAttribute(attributes, "class", StyleClass(Val(run.Element(W + "rPr")?.Element(W + "rStyle"))));
         return attributes;
     }
 
