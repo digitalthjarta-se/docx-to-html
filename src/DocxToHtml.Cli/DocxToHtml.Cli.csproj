@@ -11,6 +11,7 @@
     <Nullable>enable</Nullable>
     <PackAsTool>true</PackAsTool>
     <ToolCommandName>docx-to-html</ToolCommandName>
+    <PackageId>Digitalthjarta.DocxToHtml.Cli</PackageId>
   </PropertyGroup>
 
 </Project>
