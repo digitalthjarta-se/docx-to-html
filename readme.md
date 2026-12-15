@@ -2,6 +2,18 @@
 
 A .NET 10 library and command-line tool for converting WordprocessingML to HTML without Word, network access, inline styles, or generated CSS. Conversion is best-effort: inspect diagnostics and review the HTML before publishing. Complex structures and formatting have limitations described below.
 
+## Installation
+
+Both packages are on nuget.org and require .NET 10.
+
+```sh
+dotnet add package Digitalthjarta.DocxToHtml               # library
+dotnet tool install --global Digitalthjarta.DocxToHtml.Cli # CLI, command: docx-to-html
+dotnet tool update --global Digitalthjarta.DocxToHtml.Cli  # update the CLI
+```
+
+The installed tool takes the same arguments as the `dotnet run` examples below: `docx-to-html input.docx --output output.html`.
+
 ## CLI
 
 ```sh
@@ -84,3 +96,16 @@ By default, package input and total expanded parts are limited to 100 MiB, indiv
 - The synthetic test suite covers supported feature families and diagnosed limitations; it does not establish universal DOCX compatibility or accessibility.
 
 Build and run tests with `dotnet build` and `dotnet test`.
+
+## Releasing
+
+Releases are made by hand. Publishing a GitHub release with a tag `vX.Y.Z` (for example `v0.2.0`, or `v0.2.0-beta.1` for a prerelease) on `main` runs `.github/workflows/release.yml`, which builds, tests and packs both packages with version `X.Y.Z`, pushes them to nuget.org and attaches the `.nupkg` files to the release.
+
+1. Check that CI on `main` passed.
+2. Choose the version with SemVer. While the version is `0.x`, breaking changes bump minor.
+3. On GitHub, open Releases > Draft a new release, create the tag `vX.Y.Z` on `main`, set the title to `vX.Y.Z`, write the release notes and publish. With the GitHub CLI: `gh release create vX.Y.Z --target main --title vX.Y.Z --notes-file notes.md`.
+4. Follow the "Release to NuGet" run under Actions. A failed run can be re-run; the push uses `--skip-duplicate`, so packages already published are skipped.
+
+In Claude Code, `/release` collects the changes since the last tag, proposes a version and writes the release notes.
+
+Publishing uses nuget.org Trusted Publishing, so no API key is stored. The repository secret `NUGET_USER` holds the nuget.org user name of the policy creator. The policy on nuget.org must match the workflow exactly: owner `digitalthjarta-se`, repository `docx-to-html`, workflow `release.yml` and an empty environment (the job uses no GitHub environment). A published version cannot be deleted from nuget.org, only unlisted.
