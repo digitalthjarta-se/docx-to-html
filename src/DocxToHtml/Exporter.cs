@@ -16,11 +16,24 @@ public sealed record ExportOptions
 
 public static class Exporter
 {
+    private static readonly string[] InlineImagePrefixes =
+        ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/gif;base64,", "data:image/webp;base64,"];
+
     public static string Html(ConversionResult result, ExportOptions? options = null, Func<ConversionAsset, string>? assetUrl = null)
     {
         options ??= new();
         var root = new XElement(result.Tree);
-        var byName = result.Assets.ToDictionary(a => a.Name, StringComparer.Ordinal);
+        MapImageSources(root, result.Assets, assetUrl);
+        var output = new StringBuilder();
+        if (options.FullDocument) AppendDocumentStart(output, options);
+        HtmlWriter.Write(output, root.Nodes());
+        if (options.FullDocument) output.Append("</body></html>");
+        return output.ToString();
+    }
+
+    private static void MapImageSources(XElement root, IEnumerable<ConversionAsset> assets, Func<ConversionAsset, string>? assetUrl)
+    {
+        var byName = assets.ToDictionary(a => a.Name, StringComparer.Ordinal);
         foreach (var image in root.Descendants("img"))
         {
             var src = (string?)image.Attribute("src");
@@ -29,18 +42,15 @@ public static class Exporter
             if (!SafeAssetUrl(mapped)) throw new InvalidDataException("Unsafe asset URL.");
             image.SetAttributeValue("src", mapped);
         }
-        var output = new StringBuilder();
-        if (options.FullDocument)
-        {
-            output.Append("<!doctype html><html");
-            if (options.Language is not null) output.Append(" lang=\"").Append(HtmlEncoder.Default.Encode(options.Language)).Append('"');
-            output.Append("><head><meta charset=\"utf-8\">");
-            if (options.Title is not null) output.Append("<title>").Append(HtmlEncoder.Default.Encode(options.Title)).Append("</title>");
-            output.Append("</head><body>");
-        }
-        foreach (var node in root.Nodes()) Renderer.WriteHtml(output, node);
-        if (options.FullDocument) output.Append("</body></html>");
-        return output.ToString();
+    }
+
+    private static void AppendDocumentStart(StringBuilder output, ExportOptions options)
+    {
+        output.Append("<!doctype html><html");
+        if (options.Language is not null) output.Append(" lang=\"").Append(HtmlEncoder.Default.Encode(options.Language)).Append('"');
+        output.Append("><head><meta charset=\"utf-8\">");
+        if (options.Title is not null) output.Append("<title>").Append(HtmlEncoder.Default.Encode(options.Title)).Append("</title>");
+        output.Append("</head><body>");
     }
 
     public static string InlineHtml(ConversionResult result, ExportOptions? options = null) =>
@@ -49,40 +59,69 @@ public static class Exporter
     public static void WriteFiles(ConversionResult result, string outputPath, ExportOptions? options = null)
     {
         options ??= new();
-        var path = Path.GetFullPath(outputPath);
-        var directory = Path.GetDirectoryName(path)!;
-        if (!Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
-        var assetDirName = Path.GetFileNameWithoutExtension(path) + ".assets";
-        var assetDir = Path.Combine(directory, assetDirName);
-        var files = result.Assets.Select(a => (Asset: a, Path: Path.Combine(assetDir, Path.GetFileName(a.Name)))).ToList();
-        if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(assetDir).LinkTarget is not null ||
-            files.Any(f => new FileInfo(f.Path).LinkTarget is not null))
-            throw new IOException("Output paths cannot be symbolic links.");
-        if (!options.Overwrite && (File.Exists(path) || files.Any(f => File.Exists(f.Path))))
+        var plan = OutputPlan.Create(result, outputPath);
+        if (plan.UsesSymbolicLink()) throw new IOException("Output paths cannot be symbolic links.");
+        if (!options.Overwrite && plan.HasExistingOutput())
             throw new IOException("An output file already exists; enable overwrite to replace it.");
-        var html = Html(result, options, a => Uri.EscapeDataString(assetDirName) + "/" + Uri.EscapeDataString(Path.GetFileName(a.Name)));
+        var html = Html(result, options, plan.AssetUrl);
+        Commit(plan, html, options.Overwrite);
+    }
+
+    private sealed record OutputFile(ConversionAsset Asset, string Path);
+
+    private sealed record OutputPlan(string Path, string Directory, string AssetDirectoryName, List<OutputFile> Files)
+    {
+        public string AssetDirectory => System.IO.Path.Combine(Directory, AssetDirectoryName);
+
+        public static OutputPlan Create(ConversionResult result, string outputPath)
+        {
+            var path = System.IO.Path.GetFullPath(outputPath);
+            var directory = System.IO.Path.GetDirectoryName(path)!;
+            if (!System.IO.Directory.Exists(directory)) throw new DirectoryNotFoundException(directory);
+            var assetDirectoryName = System.IO.Path.GetFileNameWithoutExtension(path) + ".assets";
+            var assetDirectory = System.IO.Path.Combine(directory, assetDirectoryName);
+            var files = result.Assets.Select(a => new OutputFile(a, System.IO.Path.Combine(assetDirectory, System.IO.Path.GetFileName(a.Name)))).ToList();
+            return new OutputPlan(path, directory, assetDirectoryName, files);
+        }
+
+        public bool UsesSymbolicLink() =>
+            new FileInfo(Path).LinkTarget is not null || new DirectoryInfo(AssetDirectory).LinkTarget is not null ||
+            Files.Any(f => new FileInfo(f.Path).LinkTarget is not null);
+
+        public bool HasExistingOutput() => File.Exists(Path) || Files.Any(f => File.Exists(f.Path));
+
+        public string AssetUrl(ConversionAsset asset) =>
+            Uri.EscapeDataString(AssetDirectoryName) + "/" + Uri.EscapeDataString(System.IO.Path.GetFileName(asset.Name));
+    }
+
+    /// <summary>Writes every file to a temporary name first, then moves them into place.</summary>
+    private static void Commit(OutputPlan plan, string html, bool overwrite)
+    {
         var staged = new List<(string Temporary, string Destination)>();
         try
         {
-            foreach (var file in files)
+            foreach (var file in plan.Files)
+                Stage(staged, plan.Directory, file.Path, stream => stream.Write(file.Asset.Bytes.AsSpan()));
+            Stage(staged, plan.Directory, plan.Path, stream =>
             {
-                var temporary = Path.Combine(directory, ".docx-to-html-" + Guid.NewGuid().ToString("N") + ".tmp");
-                staged.Add((temporary, file.Path));
-                using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write);
-                stream.Write(file.Asset.Bytes.AsSpan());
-            }
-            var htmlTemporary = Path.Combine(directory, ".docx-to-html-" + Guid.NewGuid().ToString("N") + ".tmp");
-            staged.Add((htmlTemporary, path));
-            using (var stream = new FileStream(htmlTemporary, FileMode.CreateNew, FileAccess.Write))
-            using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.Write(html);
-            if (files.Count > 0) Directory.CreateDirectory(assetDir);
-            foreach (var file in staged) File.Move(file.Temporary, file.Destination, options.Overwrite);
+                using var writer = new StreamWriter(stream, new UTF8Encoding(false));
+                writer.Write(html);
+            });
+            if (plan.Files.Count > 0) Directory.CreateDirectory(plan.AssetDirectory);
+            foreach (var file in staged) File.Move(file.Temporary, file.Destination, overwrite);
         }
         finally
         {
-            foreach (var file in staged)
-                if (File.Exists(file.Temporary)) File.Delete(file.Temporary);
+            foreach (var file in staged.Where(file => File.Exists(file.Temporary))) File.Delete(file.Temporary);
         }
+    }
+
+    private static void Stage(List<(string Temporary, string Destination)> staged, string directory, string destination, Action<Stream> write)
+    {
+        var temporary = Path.Combine(directory, ".docx-to-html-" + Guid.NewGuid().ToString("N") + ".tmp");
+        staged.Add((temporary, destination));
+        using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write);
+        write(stream);
     }
 
     public static byte[] Zip(ConversionResult result, ExportOptions? options = null)
@@ -107,9 +146,15 @@ public static class Exporter
 
     private static bool SafeAssetUrl(string url)
     {
-        if (string.IsNullOrWhiteSpace(url) || url.Any(char.IsControl) || url.StartsWith("//", StringComparison.Ordinal) || url.Contains('\\')) return false;
-        if (new[] { "data:image/png;base64,", "data:image/jpeg;base64,", "data:image/gif;base64,", "data:image/webp;base64," }.Any(prefix => url.StartsWith(prefix, StringComparison.Ordinal))) return true;
+        if (HasUnsafeUrlCharacters(url)) return false;
+        if (InlineImagePrefixes.Any(prefix => url.StartsWith(prefix, StringComparison.Ordinal))) return true;
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri)) return uri.Scheme is "http" or "https";
-        return !url.StartsWith('/') && !url.Contains(':') && !url.Split('/').Any(s => s == "..");
+        return IsRelativeAssetPath(url);
     }
+
+    private static bool HasUnsafeUrlCharacters(string url) =>
+        string.IsNullOrWhiteSpace(url) || url.Any(char.IsControl) || url.StartsWith("//", StringComparison.Ordinal) || url.Contains('\\');
+
+    private static bool IsRelativeAssetPath(string url) =>
+        !url.StartsWith('/') && !url.Contains(':') && !url.Split('/').Any(segment => segment == "..");
 }
