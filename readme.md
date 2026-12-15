@@ -35,7 +35,9 @@ var result = converter.ConvertXml(xml, supportingParts: parts,
 string html = Exporter.Html(result, assetUrl: asset => "https://cdn.example/" + asset.Name);
 ```
 
-The converter preserves inserted/moved-to content and omits deleted/moved-from content. It recognizes explicit heading outline levels, inherited paragraph styles, common Word numbering, explicit repeated table headers, horizontal and vertical merges (including consistent combined legacy merges), bookmarks, safe links, and embedded PNG/JPEG/GIF/WebP images. Missing image descriptions are reported; only explicit decorative intent generates empty alt text. Word section boundaries and explicit page breaks are retained as inert metadata. Diagnostics carry stable codes, severity, part and element location when available; they are advisory, not an accessibility certification.
+The converter preserves inserted/moved-to content and omits deleted/moved-from content. It recognizes explicit heading outline levels, inherited paragraph styles, common Word numbering, explicit repeated table headers, horizontal and vertical merges (including consistent combined legacy merges), bookmarks, safe links, and embedded PNG/JPEG/GIF/WebP images. Missing image descriptions are reported; only explicit decorative intent generates empty alt text. Word section boundaries and explicit page breaks are retained as inert metadata.
+
+Headings that carry Word numbering are rendered as headings, not list items, with the computed number (for example `1.2`) as visible text in `<span data-docx-list-label>`. Empty paragraphs and formatting spans that Word uses only for spacing are dropped, as are sections left empty. Hidden Word bookmarks (names starting with `_`, such as `_Hlk` and `_GoBack`) are kept only when a link or field refers to them. Diagnostics carry stable codes, severity, part and element location when available; they are advisory, not an accessibility certification.
 
 ### Footnotes, endnotes and cross-references
 
@@ -77,7 +79,7 @@ By default, package input and total expanded parts are limited to 100 MiB, indiv
 - Irregular table grids and some complex merged-cell relationships are not fully supported; affected headers are diagnosed for manual review.
 - Formatting resolution covers document defaults, direct and named-style properties and bold/italic toggles, but not every Word theme or inheritance rule.
 - Simple and paragraph-contained complex hyperlink fields are recognized; other fields retain displayed text but are not evaluated. Some unsupported inline or embedded constructs can be omitted. Existing raster previews of VML objects are retained where available; object behavior is not.
-- Headers/footers, notes, text boxes, equations, pagination and active/vector content are not converted. Omission diagnostics are emitted where detected. Style, numbering, relationship and image recovery is best-effort, not a guarantee of all OOXML variants.
+- Headers/footers, text boxes, equations, pagination and active/vector content are not converted. Omission diagnostics are emitted where detected. Style, numbering, relationship and image recovery is best-effort, not a guarantee of all OOXML variants.
 - HTML whitespace collapses normally when displayed without a caller-supplied stylesheet. DOCX visual layout is not reproduced.
 - The synthetic test suite covers supported feature families and diagnosed limitations; it does not establish universal DOCX compatibility or accessibility.
 

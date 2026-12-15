@@ -300,6 +300,7 @@ internal sealed partial class Renderer
     {
         var name = (string?)source.Attribute(W + "name");
         if (string.IsNullOrEmpty(name)) return;
+        if (!bookmarkIds.ContainsKey(name)) return;
         if (bookmarks.Add(name)) parent.Add(new XElement("span", new XAttribute("id", bookmarkIds[name])));
         else Warn("BOOKMARK_DUPLICATE", "A duplicate bookmark name was ignored.", source);
     }

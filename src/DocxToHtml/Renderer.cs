@@ -145,6 +145,7 @@ internal sealed partial class Renderer
         bodyHeadingRanks = FindHeadings(blocks).ToDictionary(pair => blocks[pair.Key], pair => pair.Value);
         var output = RenderBody(body, blocks);
         RenderNotes(output);
+        RemoveEmptyElements(output);
         ValidateTableMappings();
         ReportUnmatchedStyleClasses();
         ReportOmittedContent(root);
@@ -171,7 +172,9 @@ internal sealed partial class Renderer
 
     private void AssignBookmarkIds(List<XElement> roots)
     {
-        var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal).ToList();
+        var referenced = ReferencedBookmarkText(roots);
+        var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal)
+            .Where(name => !IsHiddenBookmark(name) || referenced.Contains(name, StringComparison.Ordinal)).ToList();
         foreach (var name in names.Where(IsPlainIdentifier))
         {
             bookmarkIds[name] = name;
@@ -186,6 +189,14 @@ internal sealed partial class Renderer
         .Select(e => (string?)e.Attribute(W + "name"))
         .Where(name => !string.IsNullOrEmpty(name)).Cast<string>()
         .Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>Word hides bookmarks whose names start with an underscore (_Hlk, _GoBack, _Toc, _Ref).</summary>
+    private static bool IsHiddenBookmark(string name) => name.StartsWith('_');
+
+    /// <summary>Hyperlink anchors and field instructions that may refer to a bookmark by name.</summary>
+    private static string ReferencedBookmarkText(IEnumerable<XElement> roots) => string.Join("\n", roots.SelectMany(root =>
+        root.DescendantsAndSelf().SelectMany(e => e.Name == W + "instrText" ? [e.Value] :
+            new[] { (string?)e.Attribute(W + "anchor"), (string?)e.Attribute(W + "instr") }.OfType<string>())));
 
     private static bool IsPlainIdentifier(string name) => !name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
 

@@ -95,6 +95,7 @@ public class TextAndRevisionTests
         Assert.Equal(1, result.Diagnostics.Count(d => d.Code == "CONTENT_OMITTED"));
         Assert.Equal(2, result.Diagnostics.Count(d => d.Code == "NOTE_MISSING"));
         AssertDiagnostics(result, "HEADER_FOOTER_OMITTED");
+        Assert.DoesNotContain("<sup", result.Html);
         Assert.DoesNotContain("equation", result.Html);
         Assert.Contains("before", result.Html);
         Assert.Contains("after", result.Html);
