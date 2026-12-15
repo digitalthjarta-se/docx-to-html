@@ -36,7 +36,7 @@ internal sealed partial class Renderer
     private readonly HashSet<string> reportedStyleCycles = new(StringComparer.Ordinal);
     private readonly Dictionary<string, List<XElement>> styleChains = new(StringComparer.Ordinal);
     private readonly Dictionary<(XElement Cell, string Group), List<XElement>> tablePropertyCache = [];
-    private Dictionary<string, XElement> relationships;
+    private readonly Dictionary<string, XElement> relationships = new(StringComparer.Ordinal);
     private readonly HashSet<string> bookmarks = new(StringComparer.Ordinal);
     private readonly HashSet<string> reservedIds = new(StringComparer.Ordinal);
     private readonly Dictionary<string, string> bookmarkIds = new(StringComparer.Ordinal);
@@ -64,23 +64,19 @@ internal sealed partial class Renderer
         this.token = token;
         var slash = mainPart.LastIndexOf('/');
         var folder = slash < 0 ? "" : mainPart[..(slash + 1)];
-        relationships = LoadRelationships(mainPart);
+        LoadRelationships(folder + "_rels/" + mainPart[(slash + 1)..] + ".rels");
         LoadStyles(RelatedXml("styles", folder + "styles.xml"));
         LoadStyleClasses();
         numbering = RelatedXml("numbering", folder + "numbering.xml");
         theme = RelatedXml("theme", folder + "theme/theme1.xml");
-        LoadNotes(folder);
     }
 
-    private Dictionary<string, XElement> LoadRelationships(string part)
+    private void LoadRelationships(string relationshipPart)
     {
-        var result = new Dictionary<string, XElement>(StringComparer.Ordinal);
-        var slash = part.LastIndexOf('/');
-        var root = PartXml(part[..(slash + 1)] + "_rels/" + part[(slash + 1)..] + ".rels");
-        if (root is null) return result;
+        var root = PartXml(relationshipPart);
+        if (root is null) return;
         foreach (var relationship in root.Elements(Rel + "Relationship"))
-            if ((string?)relationship.Attribute("Id") is { } id) result.TryAdd(id, relationship);
-        return result;
+            if ((string?)relationship.Attribute("Id") is { } id) relationships.TryAdd(id, relationship);
     }
 
     private void LoadStyles(XElement? styleRoot)
@@ -105,19 +101,16 @@ internal sealed partial class Renderer
     private XElement? PartXml(string name) => parts.TryGetValue(name, out var bytes)
         ? Parse(bytes, options).Root : null;
 
-    private XElement? RelatedXml(string kind, string fallback) =>
-        RelatedPartName(kind, fallback) is { } name ? PartXml(name) : null;
-
-    private string? RelatedPartName(string kind, string fallback)
+    private XElement? RelatedXml(string kind, string fallback)
     {
         var relationship = relationships.Values.FirstOrDefault(e => HasRelationshipType(e, kind));
-        if (relationship is null) return fallback;
+        if (relationship is null) return PartXml(fallback);
         if (IsExternal(relationship))
         {
             Warn("RELATIONSHIP_UNSUPPORTED", $"External {kind} part was ignored.");
             return null;
         }
-        try { return ResolvePart(mainPart, (string?)relationship.Attribute("Target") ?? ""); }
+        try { return PartXml(ResolvePart(mainPart, (string?)relationship.Attribute("Target") ?? "")); }
         catch (InvalidDataException)
         {
             Warn("RELATIONSHIP_UNSUPPORTED", $"Invalid {kind} relationship was ignored.");
@@ -141,8 +134,11 @@ internal sealed partial class Renderer
 
     public ConversionResult Convert(XElement root)
     {
-        IndexSiblings(root);
-        AssignBookmarkIds([root, .. noteParts.Select(n => n.Root)]);
+        LoadNotes(root);
+        var roots = NoteRoots.Prepend(root).ToList();
+        foreach (var part in roots) IndexSiblings(part);
+        AssignBookmarkIds(roots);
+        NumberNotes(root);
         var body = DocumentBody(root);
         var blocks = BodyBlocks(body);
         bodyBlocks = blocks.ToHashSet();
@@ -174,7 +170,7 @@ internal sealed partial class Renderer
         }
     }
 
-    private void AssignBookmarkIds(IReadOnlyList<XElement> roots)
+    private void AssignBookmarkIds(List<XElement> roots)
     {
         var referenced = ReferencedBookmarkText(roots);
         var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal)

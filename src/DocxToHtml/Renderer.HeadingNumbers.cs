@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.RegularExpressions;
 using System.Xml.Linq;
 using static DocxToHtml.Converter;
@@ -52,12 +51,13 @@ internal sealed partial class Renderer
 
     private string FormatNumber(int number, string format, XElement block)
     {
+        if (number < 1 && format is not ("decimal" or "decimalZero")) format = "decimal";
         switch (format)
         {
             case "decimal": return number.ToString(CultureInfo.InvariantCulture);
             case "decimalZero": return number.ToString("00", CultureInfo.InvariantCulture);
-            case "lowerLetter": return Letters(number);
-            case "upperLetter": return Letters(number).ToUpperInvariant();
+            case "lowerLetter": return Letters(number).ToLowerInvariant();
+            case "upperLetter": return Letters(number);
             case "lowerRoman": return Roman(number).ToLowerInvariant();
             case "upperRoman": return Roman(number);
             default:
@@ -66,17 +66,4 @@ internal sealed partial class Renderer
         }
     }
 
-    /// <summary>Word repeats the letter after z: a … z, aa … zz.</summary>
-    private static string Letters(int number) =>
-        number < 1 ? number.ToString(CultureInfo.InvariantCulture) : new string((char)('a' + (number - 1) % 26), (number - 1) / 26 + 1);
-
-    private static string Roman(int number)
-    {
-        if (number is < 1 or > 3999) return number.ToString(CultureInfo.InvariantCulture);
-        (int Value, string Symbol)[] numerals = [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];
-        var result = new StringBuilder();
-        foreach (var (value, symbol) in numerals)
-            for (; number >= value; number -= value) result.Append(symbol);
-        return result.ToString();
-    }
 }

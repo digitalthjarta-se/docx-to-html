@@ -1,111 +1,221 @@
-using System.Globalization;
+using System.Text;
 using System.Xml.Linq;
 using static DocxToHtml.Converter;
+using static DocxToHtml.WordXml;
 
 namespace DocxToHtml;
 
 /// <summary>
-/// Footnotes and endnotes. References become numbered links; the note text is collected,
-/// in reference order, into a list after the body with a link back to each reference.
+/// Footnotes and endnotes. References become links to notes collected in a list at the end
+/// of the output; each note links back to its first reference.
 /// </summary>
 internal sealed partial class Renderer
 {
-    private static readonly Dictionary<XName, string> NoteKinds = new()
+    private static readonly HashSet<XName> NoteReferences = [W + "footnoteReference", W + "endnoteReference"];
+
+    private sealed class NoteSet(string kind, string prefix, string part, XElement? root, string format, int start)
     {
-        [W + "footnoteReference"] = "footnote",
-        [W + "endnoteReference"] = "endnote",
-    };
+        public string Kind { get; } = kind;
+        public string Prefix { get; } = prefix;
+        public string Part { get; } = part;
+        public string Format { get; } = format;
+        public int Start { get; } = start;
+        public Dictionary<string, XElement> Notes { get; } = NotesById(root);
+        public List<Note> Order { get; } = [];
+        public Dictionary<string, Note> ById { get; } = new(StringComparer.Ordinal);
+        public IEnumerable<XElement> Roots => Notes.Values;
 
-    private sealed record NotePart(string Kind, string Part, XElement Root, Dictionary<string, XElement> Relationships);
-
-    private sealed record NoteUse(string Kind, string Id, int Number, string NoteId, string ReferenceId);
-
-    private readonly List<NotePart> noteParts = [];
-    private readonly List<NoteUse> noteUses = [];
-    private readonly Dictionary<(string Kind, string Id), NoteUse> firstNoteUse = [];
-
-    private void LoadNotes(string folder)
-    {
-        foreach (var kind in new[] { "footnote", "endnote" })
+        private static Dictionary<string, XElement> NotesById(XElement? root)
         {
-            if (RelatedPartName(kind + "s", folder + kind + "s.xml") is not { } part || PartXml(part) is not { } root) continue;
-            IndexSiblings(root);
-            noteParts.Add(new NotePart(kind, part, root, LoadRelationships(part)));
+            var notes = new Dictionary<string, XElement>(StringComparer.Ordinal);
+            foreach (var note in root?.Elements() ?? [])
+                if ((string?)note.Attribute(W + "type") is null or "normal" && (string?)note.Attribute(W + "id") is { } id)
+                    notes.TryAdd(id, note);
+            return notes;
         }
     }
 
-    private void NoteReference(XElement parent, XElement reference, string kind)
+    private sealed class Note(string id, string anchor, string referenceAnchor, string label, int? number)
     {
-        var id = (string?)reference.Attribute(W + "id");
-        if (id is null || FindNote(kind, id) is null)
+        public string Id { get; } = id;
+        public string Anchor { get; } = anchor;
+        public string ReferenceAnchor { get; } = referenceAnchor;
+        public string Label { get; } = label;
+        public int? Number { get; } = number;
+        public bool Referenced { get; set; }
+    }
+
+    private NoteSet footnotes = null!;
+    private NoteSet endnotes = null!;
+    private readonly Dictionary<string, Note> noteBookmarks = new(StringComparer.Ordinal);
+    private readonly HashSet<XElement> customNoteMarks = [];
+
+    private void LoadNotes(XElement root)
+    {
+        var folder = mainPart[..(mainPart.LastIndexOf('/') + 1)];
+        var sources = new[] { DocumentBody(root).Element(W + "sectPr"), RelatedXml("settings", folder + "settings.xml") };
+        footnotes = LoadNoteSet("footnotes", "fn", folder, sources, "decimal");
+        endnotes = LoadNoteSet("endnotes", "en", folder, sources, "lowerRoman");
+    }
+
+    /// <summary>Numbering format: the final section's note properties win over the document settings.</summary>
+    private NoteSet LoadNoteSet(string kind, string prefix, string folder, XElement?[] sources, string defaultFormat)
+    {
+        var part = NotePart(kind, folder + kind + ".xml");
+        var root = part is null ? null : PartXml(part);
+        var properties = sources.Select(s => s?.Element(W + (kind[..^1] + "Pr"))).Where(p => p is not null).ToList();
+        string? Property(string name) => properties.Select(p => Val(p!.Element(W + name))).FirstOrDefault(v => v is not null);
+        return new NoteSet(kind, prefix, part ?? "", root, Property("numFmt") ?? defaultFormat, Int(Property("numStart"), 1));
+    }
+
+    private string? NotePart(string kind, string fallback)
+    {
+        var relationship = relationships.Values.FirstOrDefault(e => HasRelationshipType(e, kind));
+        if (relationship is null) return parts.ContainsKey(fallback) ? fallback : null;
+        if (!IsExternal(relationship) && TryResolvePart((string?)relationship.Attribute("Target"), out var path)) return path;
+        Warn("RELATIONSHIP_UNSUPPORTED", $"External or invalid {kind} relationship was ignored.");
+        return null;
+    }
+
+    private IEnumerable<XElement> NoteRoots => footnotes.Roots.Concat(endnotes.Roots);
+
+    private NoteSet NoteSetFor(XElement reference) => reference.Name == W + "footnoteReference" ? footnotes : endnotes;
+
+    /// <summary>Numbers notes in document order before rendering, so cross-references can point to notes that come later.</summary>
+    private void NumberNotes(XElement root)
+    {
+        var openBookmarks = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var element in root.DescendantsAndSelf().Where(e => !IsHiddenContent(e)))
         {
-            Warn("NOTE_MISSING", $"The referenced {kind} was not found; the reference was omitted.", reference);
+            if (element.Name == W + "bookmarkStart") OpenBookmark(openBookmarks, element);
+            else if (element.Name == W + "bookmarkEnd") openBookmarks.Remove((string?)element.Attribute(W + "id") ?? "");
+            else if (NoteReferences.Contains(element.Name) && RegisterNote(element) is { } note)
+                foreach (var name in openBookmarks.Values) noteBookmarks.TryAdd(name, note);
+        }
+    }
+
+    private static bool IsHiddenContent(XElement element) => element.Ancestors().Any(a => HiddenBookmarkContainers.Contains(a.Name));
+
+    private static void OpenBookmark(Dictionary<string, string> open, XElement bookmark)
+    {
+        if ((string?)bookmark.Attribute(W + "id") is { } id && (string?)bookmark.Attribute(W + "name") is { Length: > 0 } name) open[id] = name;
+    }
+
+    private Note? RegisterNote(XElement reference)
+    {
+        var set = NoteSetFor(reference);
+        var id = (string?)reference.Attribute(W + "id");
+        if (id is null || !set.Notes.ContainsKey(id)) return null;
+        if (set.ById.TryGetValue(id, out var existing)) return existing;
+        var order = set.Order.Count + 1;
+        var mark = CustomNoteMark(reference);
+        int? number = mark is null ? set.Start + set.Order.Count(n => n.Number is not null) : null;
+        var note = new Note(id, ReserveId($"docx-{set.Prefix}-{order}"), ReserveId($"docx-{set.Prefix}ref-{order}"),
+            mark?.Value ?? FormatNoteNumber(number!.Value, set.Format), number);
+        set.Order.Add(note);
+        set.ById[id] = note;
+        return note;
+    }
+
+    /// <summary>With customMarkFollows, the reference's displayed mark is the run text that follows it.</summary>
+    private static XElement? CustomNoteMark(XElement reference) =>
+        (string?)reference.Attribute(W + "customMarkFollows") is "1" or "true" or "on"
+            ? reference.ElementsAfterSelf(W + "t").FirstOrDefault()
+            : null;
+
+    private void NoteReference(XElement parent, XElement reference)
+    {
+        var set = NoteSetFor(reference);
+        if (!set.ById.TryGetValue((string?)reference.Attribute(W + "id") ?? "", out var note))
+        {
+            Warn("NOTE_MISSING", $"Referenced {set.Kind[..^1]} was not found and was omitted.", reference);
             return;
         }
-        var use = RegisterNoteUse(kind, id);
-        var link = new XElement("a", new XAttribute("href", "#" + use.NoteId), new XAttribute("id", use.ReferenceId),
-            new XAttribute("role", "doc-noteref"), use.Number.ToString(CultureInfo.InvariantCulture));
-        parent.Add(parent.Name == "sup" ? link : new XElement("sup", link));
+        if (CustomNoteMark(reference) is { } mark) customNoteMarks.Add(mark);
+        if (parent.AncestorsAndSelf("a").Any())
+        {
+            parent.Add(new XText(note.Label));
+            return;
+        }
+        var link = new XElement("a", new XAttribute("href", "#" + note.Anchor), new XAttribute("role", "doc-noteref"), note.Label);
+        if (!note.Referenced) link.SetAttributeValue("id", note.ReferenceAnchor);
+        note.Referenced = true;
+        parent.Add(link);
     }
 
-    private NoteUse RegisterNoteUse(string kind, string id)
-    {
-        int number = firstNoteUse.TryGetValue((kind, id), out var first)
-            ? first.Number
-            : noteUses.Select(u => (u.Kind, u.Id)).Distinct().Count(u => u.Kind == kind) + 1;
-        string prefix = kind == "footnote" ? "docx-fn-" : "docx-en-";
-        var noteId = first?.NoteId ?? ReserveId(prefix + number.ToString(CultureInfo.InvariantCulture));
-        var use = new NoteUse(kind, id, number, noteId, ReserveId(prefix + "ref-" + number.ToString(CultureInfo.InvariantCulture)));
-        noteUses.Add(use);
-        firstNoteUse.TryAdd((kind, id), use);
-        return use;
-    }
-
-    private XElement? FindNote(string kind, string id) => noteParts
-        .Where(part => part.Kind == kind)
-        .SelectMany(part => part.Root.Elements(W + kind))
-        .FirstOrDefault(note => (string?)note.Attribute(W + "id") == id && (string?)note.Attribute(W + "type") is null or "normal");
-
-    /// <summary>Renders notes in reference order. Notes may reference further notes, which are then appended.</summary>
     private void RenderNotes(XElement output)
     {
-        foreach (var kind in new[] { "footnote", "endnote" })
-        {
-            var list = new XElement("ol");
-            for (int i = 0; i < noteUses.Count; i++)
-            {
-                var use = noteUses[i];
-                if (use.Kind != kind || !ReferenceEquals(firstNoteUse[(kind, use.Id)], use)) continue;
-                list.Add(NoteItem(use));
-            }
-            if (list.HasElements)
-                output.Add(new XElement("section", new XAttribute("data-docx-notes", kind + "s"), new XAttribute("role", "doc-endnotes"), list));
-        }
+        foreach (var set in new[] { footnotes, endnotes }.Where(s => s.Order.Count > 0))
+            WithPartRelationships(set.Part, () => output.Add(NoteList(set)));
     }
 
-    private XElement NoteItem(NoteUse use)
+    private XElement NoteList(NoteSet set)
     {
-        var note = FindNote(use.Kind, use.Id)!;
-        var part = noteParts.First(p => p.Root == note.Parent);
-        var item = new XElement("li", new XAttribute("id", use.NoteId));
-        var bodyRelationships = relationships;
-        relationships = part.Relationships;
-        try { RenderBlocks(item, note.Elements().ToList()); }
-        finally { relationships = bodyRelationships; }
-        TrimLeadingWhitespace(item);
-        var backLink = new XElement("a", new XAttribute("href", "#" + use.ReferenceId), new XAttribute("role", "doc-backlink"), "↩");
-        var last = item.Elements().LastOrDefault(e => e.Name == "p" || IsHeadingName(e.Name.LocalName));
-        if (last is null) item.Add(backLink);
-        else last.Add(" ", backLink);
+        var list = new XElement("ol");
+        if (HtmlListType(set.Format) is { } type) list.SetAttributeValue("type", type);
+        foreach (var note in set.Order) list.Add(NoteItem(set, note));
+        return new XElement("section", new XAttribute("data-docx-notes", set.Kind), new XAttribute("role", "doc-endnotes"), list);
+    }
+
+    private XElement NoteItem(NoteSet set, Note note)
+    {
+        var item = new XElement("li", new XAttribute("id", note.Anchor));
+        if (note.Number is { } number) item.SetAttributeValue("value", number);
+        else item.SetAttributeValue("data-docx-note-mark", note.Label);
+        RenderBlocks(item, set.Notes[note.Id].Elements().ToList());
+        TrimLeadingSpace(item);
+        if (note.Referenced) BacklinkTarget(item).Add(new XText(" "), new XElement("a",
+            new XAttribute("href", "#" + note.ReferenceAnchor), new XAttribute("role", "doc-backlink"), "↩"));
         return item;
     }
 
-    /// <summary>Word separates the note mark from the note text with a space that the list marker makes redundant.</summary>
-    private static void TrimLeadingWhitespace(XElement item)
+    /// <summary>Word puts a space between the note mark and its text; the mark itself is not rendered.</summary>
+    private static void TrimLeadingSpace(XElement item)
     {
-        var first = item.DescendantNodes().OfType<XText>().FirstOrDefault(t => t.Value.Length > 0);
-        if (first is not null) first.Value = first.Value.TrimStart();
+        if (item.DescendantNodes().OfType<XText>().FirstOrDefault() is { } text) text.Value = text.Value.TrimStart();
     }
 
-    private static bool IsHeadingName(string name) => name.Length == 2 && name[0] == 'h' && name[1] is >= '1' and <= '6';
+    private static XElement BacklinkTarget(XElement item) => item.Elements().LastOrDefault() is { Name.LocalName: "p" } last ? last : item;
+
+    private void WithPartRelationships(string part, Action action)
+    {
+        var saved = relationships.ToList();
+        relationships.Clear();
+        LoadRelationships(RelationshipPart(part));
+        try { action(); }
+        finally
+        {
+            relationships.Clear();
+            foreach (var (key, value) in saved) relationships[key] = value;
+        }
+    }
+
+    private static string RelationshipPart(string part)
+    {
+        var slash = part.LastIndexOf('/');
+        return (slash < 0 ? "" : part[..(slash + 1)]) + "_rels/" + part[(slash + 1)..] + ".rels";
+    }
+
+    private static string FormatNoteNumber(int number, string format) => format switch
+    {
+        "lowerRoman" => Roman(number).ToLowerInvariant(),
+        "upperRoman" => Roman(number),
+        "lowerLetter" => Letters(number).ToLowerInvariant(),
+        "upperLetter" => Letters(number),
+        _ => number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+    };
+
+    private static readonly (int Value, string Digits)[] RomanDigits =
+        [(1000, "M"), (900, "CM"), (500, "D"), (400, "CD"), (100, "C"), (90, "XC"), (50, "L"), (40, "XL"), (10, "X"), (9, "IX"), (5, "V"), (4, "IV"), (1, "I")];
+
+    private static string Roman(int number)
+    {
+        var text = new StringBuilder();
+        foreach (var (value, digits) in RomanDigits)
+            for (; number >= value; number -= value) text.Append(digits);
+        return text.ToString();
+    }
+
+    /// <summary>Word's letter format repeats the letter: a … z, aa … zz.</summary>
+    private static string Letters(int number) => new((char)('A' + (number - 1) % 26), (number - 1) / 26 + 1);
 }

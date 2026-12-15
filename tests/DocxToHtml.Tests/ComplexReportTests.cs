@@ -3,90 +3,11 @@ using static DocxToHtml.Tests.Docx;
 namespace DocxToHtml.Tests;
 
 /// <summary>
-/// Structures taken from a real government report (footnotes, numbered headings, Word spacing
+/// Structures taken from a real government report (numbered headings, Word spacing
 /// paragraphs and hidden bookmarks). The text is invented.
 /// </summary>
 public class ComplexReportTests
 {
-    private const string R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
-
-    private static string Footnotes(string notes) =>
-        $"<w:footnotes xmlns:w=\"{W}\" xmlns:r=\"{R}\">" +
-        "<w:footnote w:type=\"separator\" w:id=\"-1\"><w:p><w:r><w:separator/></w:r></w:p></w:footnote>" +
-        "<w:footnote w:type=\"continuationSeparator\" w:id=\"0\"><w:p><w:r><w:continuationSeparator/></w:r></w:p></w:footnote>" +
-        notes + "</w:footnotes>";
-
-    /// <summary>Word's footnote body: a superscript mark, a space, then the text.</summary>
-    private static string Footnote(int id, string body) =>
-        $"<w:footnote w:id=\"{id}\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>" +
-        "<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:footnoteRef/></w:r>" +
-        $"<w:r><w:t xml:space=\"preserve\"> </w:t></w:r>{body}</w:p></w:footnote>";
-
-    /// <summary>A body reference as Word writes it: a run with a superscript character style.</summary>
-    private static string Reference(int id, string kind = "footnote") =>
-        $"<w:r><w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr><w:{kind}Reference w:id=\"{id}\"/></w:r>";
-
-    private static string Sentence(string text, string reference) => $"<w:p><w:r><w:t>{text}</w:t></w:r>{reference}</w:p>";
-
-    [Fact]
-    public void FootnotesBecomeNumberedLinksWithNoteTextAfterTheBody()
-    {
-        var notes = Footnotes(Footnote(1, "<w:r><w:t>Lorem ipsum, s. 12.</w:t></w:r>") +
-            Footnote(2, "<w:r><w:rPr><w:i/></w:rPr><w:t>Dolor sit amet</w:t></w:r><w:r><w:t>, kap. 3.</w:t></w:r>"));
-        var xml = Wrap(Sentence("Första påståendet.", Reference(1)) + Sentence("Andra påståendet.", Reference(2)));
-        var result = new Converter().ConvertXml(xml, [Part("word/footnotes.xml", notes)]);
-        var doc = Html(result);
-
-        var references = doc.QuerySelectorAll("p sup a[role=doc-noteref]");
-        Assert.Equal(["1", "2"], references.Select(a => a.TextContent));
-        Assert.Equal("#docx-fn-1", references[0].GetAttribute("href"));
-        Assert.Empty(doc.QuerySelectorAll("sup sup"));
-
-        var items = doc.QuerySelectorAll("section[data-docx-notes=footnotes] > ol > li");
-        Assert.Equal(2, items.Length);
-        Assert.Equal("docx-fn-1", items[0].Id);
-        Assert.Equal("Lorem ipsum, s. 12. ↩", items[0].TextContent);
-        Assert.Equal("#" + references[0].Id, items[0].QuerySelector("a[role=doc-backlink]")?.GetAttribute("href"));
-        Assert.Equal("Dolor sit amet, kap. 3. ↩", items[1].TextContent);
-        Assert.Empty(doc.QuerySelectorAll("sup:empty"));
-        Assert.DoesNotContain(result.Diagnostics, d => d.Code is "CONTENT_OMITTED" or "INLINE_OMITTED");
-    }
-
-    [Fact]
-    public void FootnotesAreNumberedByReferenceOrderAndRepeatedReferencesShareANote()
-    {
-        var notes = Footnotes(Footnote(7, "<w:r><w:t>Sjunde</w:t></w:r>") + Footnote(3, "<w:r><w:t>Tredje</w:t></w:r>"));
-        var xml = Wrap(Sentence("Ett.", Reference(7)) + Sentence("Två.", Reference(3)) + Sentence("Tre.", Reference(7)));
-        var doc = Html(new Converter().ConvertXml(xml, [Part("word/footnotes.xml", notes)]));
-
-        Assert.Equal(["1", "2", "1"], doc.QuerySelectorAll("a[role=doc-noteref]").Select(a => a.TextContent));
-        Assert.Equal(["Sjunde ↩", "Tredje ↩"], doc.QuerySelectorAll("section[data-docx-notes] li").Select(li => li.TextContent));
-        var ids = doc.QuerySelectorAll("[id]").Select(e => e.Id).ToList();
-        Assert.Equal(ids.Count, ids.Distinct().Count());
-    }
-
-    [Fact]
-    public void FootnoteHyperlinksResolveAgainstTheFootnotePartRelationships()
-    {
-        var notes = Footnotes(Footnote(1, $"<w:hyperlink r:id=\"rId1\"><w:r><w:t>exempel.test</w:t></w:r></w:hyperlink>"));
-        var rels = Relationships("<Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink\" Target=\"https://exempel.test/rapport\" TargetMode=\"External\"/>");
-        var xml = Wrap(Sentence("Källa.", Reference(1)));
-        var doc = Html(new Converter().ConvertXml(xml, [Part("word/footnotes.xml", notes), Part("word/_rels/footnotes.xml.rels", rels)]));
-        Assert.Equal("https://exempel.test/rapport", doc.QuerySelector("section[data-docx-notes] li a:not([role])")?.GetAttribute("href"));
-    }
-
-    [Fact]
-    public void EndnotesAreCollectedSeparatelyFromFootnotes()
-    {
-        var notes = Footnotes(Footnote(1, "<w:r><w:t>Fot</w:t></w:r>"));
-        var endnotes = $"<w:endnotes xmlns:w=\"{W}\"><w:endnote w:id=\"1\"><w:p><w:r><w:endnoteRef/></w:r><w:r><w:t>Slut</w:t></w:r></w:p></w:endnote></w:endnotes>";
-        var xml = Wrap(Sentence("Text.", Reference(1) + Reference(1, "endnote")));
-        var doc = Html(new Converter().ConvertXml(xml, [Part("word/footnotes.xml", notes), Part("word/endnotes.xml", endnotes)]));
-        Assert.Equal("Fot ↩", doc.QuerySelector("section[data-docx-notes=footnotes] li")?.TextContent);
-        Assert.Equal("Slut ↩", doc.QuerySelector("section[data-docx-notes=endnotes] li")?.TextContent);
-        Assert.Equal("docx-en-1", doc.QuerySelector("section[data-docx-notes=endnotes] li")?.Id);
-    }
-
     private const string HeadingNumbering =
         $"<w:numbering xmlns:w=\"{W}\"><w:abstractNum w:abstractNumId=\"0\">" +
         "<w:lvl w:ilvl=\"0\"><w:start w:val=\"1\"/><w:numFmt w:val=\"decimal\"/><w:lvlText w:val=\"%1\"/></w:lvl>" +

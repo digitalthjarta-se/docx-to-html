@@ -12,8 +12,7 @@ internal sealed partial class Renderer
     [
         W + "del", W + "moveFrom", W + "commentRangeStart", W + "commentRangeEnd", W + "commentReference", W + "delText",
         W + "lastRenderedPageBreak", W + "bookmarkEnd", W + "proofErr", W + "permStart", W + "permEnd", W + "sdtPr",
-        W + "smartTagPr", W + "txbxContent",
-        W + "footnoteRef", W + "endnoteRef", W + "separator", W + "continuationSeparator"
+        W + "smartTagPr", W + "txbxContent", W + "footnoteRef", W + "endnoteRef", W + "separator", W + "continuationSeparator"
     ];
     private static readonly Dictionary<XName, string> SpecialCharacters = new()
     {
@@ -28,6 +27,7 @@ internal sealed partial class Renderer
     private static readonly (string Property, string Attribute)[] RunDataAttributes = [("sz", "size"), ("highlight", "highlight"), ("u", "underline")];
     private static readonly Regex LocalHyperlinkField = new("^\\s*HYPERLINK\\s+\\\\l\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex ExternalHyperlinkField = new("^\\s*HYPERLINK\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
+    private static readonly Regex CrossReferenceField = new("^\\s*(NOTEREF|REF|PAGEREF)\\s+\"?([^\\s\"\\\\]+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
     private static readonly Regex FieldFragmentSwitch = new("\\\\l\\s+\"([^\"]+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, TimeSpan.FromSeconds(1));
 
     private sealed class FieldState(XElement parent)
@@ -59,8 +59,8 @@ internal sealed partial class Renderer
     {
         if (BreakElements.Contains(node.Name)) parent.Add(Break(node));
         else if (node.Name == W + "bookmarkStart") AddBookmark(parent, node);
+        else if (NoteReferences.Contains(node.Name)) NoteReference(parent, node);
         else if (ImageElements.Contains(node.Name)) Image(parent, node);
-        else if (NoteKinds.TryGetValue(node.Name, out var kind)) NoteReference(parent, node, kind);
         else return false;
         return true;
     }
@@ -80,11 +80,11 @@ internal sealed partial class Renderer
         foreach (var child in node.Elements()) Inline(parent, child, paragraph);
     }
 
-    private static bool TryAppendText(XElement parent, XElement node)
+    private bool TryAppendText(XElement parent, XElement node)
     {
         if (node.Name == W + "t")
         {
-            parent.Add(new XText(node.Value));
+            if (!customNoteMarks.Contains(node)) parent.Add(new XText(node.Value));
             return true;
         }
         if (!SpecialCharacters.TryGetValue(node.Name, out var text)) return false;
@@ -126,14 +126,14 @@ internal sealed partial class Renderer
     {
         field.Separated = true;
         var destination = SafeTarget(ResolveFieldDestination(field.Instruction.ToString(), node));
-        if (destination is not null)
+        if (destination is not null && !InsideLink(field.Parent))
         {
             field.Output = new XElement("a", new XAttribute("href", destination));
             field.Parent.Add(field.Output);
             return;
         }
         field.Output = field.Parent;
-        Warn("FIELD_RESULT_ONLY", "Field instructions were not evaluated; displayed results were retained.", node);
+        if (destination is null) Warn("FIELD_RESULT_ONLY", "Field instructions were not evaluated; displayed results were retained.", node);
     }
 
     private void FieldInstruction(XElement node)
@@ -145,10 +145,23 @@ internal sealed partial class Renderer
     private XElement FieldOutputFor(XElement parent) =>
         fields.TryPeek(out var field) && field.Redirects(parent) ? field.Output! : parent;
 
+    private static bool InsideLink(XElement parent) => parent.AncestorsAndSelf("a").Any();
+
     private string? ResolveFieldDestination(string instruction, XElement node)
     {
+        var crossReference = CrossReferenceField.Match(instruction);
+        if (crossReference.Success) return CrossReferenceDestination(crossReference, node);
         var destination = FieldDestination(instruction);
         return destination?.StartsWith('#') == true ? BookmarkHref(destination[1..], node) : destination;
+    }
+
+    /// <summary>REF, NOTEREF and PAGEREF link to their bookmark; NOTEREF links straight to the note when the bookmark holds a note reference.</summary>
+    private string CrossReferenceDestination(Match match, XElement node)
+    {
+        var bookmark = match.Groups[2].Value;
+        if (match.Groups[1].Value.Equals("NOTEREF", StringComparison.OrdinalIgnoreCase) && noteBookmarks.TryGetValue(bookmark, out var note))
+            return "#" + note.Anchor;
+        return BookmarkHref(bookmark, node);
     }
 
     private static string? FieldDestination(string instruction)
@@ -187,7 +200,7 @@ internal sealed partial class Renderer
 
     private void LinkOrFlatten(XElement parent, XElement node, XElement paragraph, string? href)
     {
-        if (href is null)
+        if (href is null || InsideLink(parent))
         {
             InlineChildren(parent, node, paragraph);
             return;
@@ -199,6 +212,7 @@ internal sealed partial class Renderer
 
     private void Run(XElement parent, XElement run, XElement paragraph)
     {
+        if (IsNoteMarkRun(run)) return;
         if (run.Elements().Any(e => FieldMarkers.Contains(e.Name)))
         {
             SplitFieldRun(parent, run, paragraph);
@@ -209,6 +223,11 @@ internal sealed partial class Renderer
         var container = RunContainer(parent, run, paragraph);
         foreach (var child in run.Elements().Where(e => e.Name != W + "rPr")) Inline(container, child, paragraph);
     }
+
+    /// <summary>The note's own mark at the start of a footnote or endnote; the HTML list numbers the note instead.</summary>
+    private static bool IsNoteMarkRun(XElement run) =>
+        run.Elements().Any(e => e.Name == W + "footnoteRef" || e.Name == W + "endnoteRef") &&
+        run.Elements().All(e => e.Name == W + "rPr" || e.Name == W + "footnoteRef" || e.Name == W + "endnoteRef");
 
     /// <summary>Field markers must reach the field state machine; other children keep the run's formatting.</summary>
     private void SplitFieldRun(XElement parent, XElement run, XElement paragraph)
