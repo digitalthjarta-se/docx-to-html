@@ -1,0 +1,9 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/DocxToHtml.Cli/DocxToHtml.Cli.csproj" />
+    <Project Path="src/DocxToHtml/DocxToHtml.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/DocxToHtml.Tests/DocxToHtml.Tests.csproj" />
+  </Folder>
+</Solution>

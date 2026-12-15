@@ -1,0 +1,12 @@
+{
+  "version": 2,
+  "dgSpecHash": "ZknI2Hn0UYM=",
+  "success": true,
+  "projectFilePath": "/Users/johannordberg/Project/docx-to-html/src/DocxToHtml/DocxToHtml.csproj",
+  "expectedPackageFiles": [
+    "/Users/johannordberg/.nuget/packages/documentformat.openxml/3.5.1/documentformat.openxml.3.5.1.nupkg.sha512",
+    "/Users/johannordberg/.nuget/packages/documentformat.openxml.framework/3.5.1/documentformat.openxml.framework.3.5.1.nupkg.sha512",
+    "/Users/johannordberg/.nuget/packages/system.io.packaging/10.0.2/system.io.packaging.10.0.2.nupkg.sha512"
+  ],
+  "logs": []
+}
