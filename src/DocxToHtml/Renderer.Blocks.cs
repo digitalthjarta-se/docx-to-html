@@ -62,6 +62,7 @@ internal sealed partial class Renderer
 
     private void RenderParagraphBlock(BlockContext context, XElement block, int index)
     {
+        if (TryRenderNumberedHeading(context, block)) return;
         var list = ExplicitList(block) ?? TypedListAt(context, index);
         if (list is { } info)
         {

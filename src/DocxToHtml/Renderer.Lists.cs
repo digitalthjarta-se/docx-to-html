@@ -28,7 +28,7 @@ internal sealed partial class Renderer
         public int NextNumber => FirstNumber + Matches.Count;
     }
 
-    private ListInfo? ExplicitList(XElement p)
+    private ListInfo? ExplicitList(XElement p, bool report = true)
     {
         var numId = Val(NumberingProperty(p, "numId"));
         if (numId is null or "0") return null;
@@ -40,7 +40,7 @@ internal sealed partial class Renderer
             return null;
         }
         string format = Val(definition.Element(W + "numFmt")) ?? "decimal";
-        ReportNumberingFidelity(p, definition, format, level);
+        if (report) ReportNumberingFidelity(p, definition, format, level);
         int start = Int(Val(levelOverride?.Element(W + "startOverride")), Int(Val(definition.Element(W + "start")), 1));
         if (definition.Element(W + "lvlRestart") is { } restart)
             listRestartLevels[numId + ":" + level] = Int(Val(restart), level);

@@ -233,6 +233,7 @@ public sealed class Converter
         if (!HasPositiveLimits(o)) throw new ArgumentOutOfRangeException(nameof(o), "Resource limits must be positive.");
         if (o.InlineStyleMappings?.Any(IsInvalidStyleMapping) == true)
             throw new ArgumentException("Inline style mappings must have nonempty style identifiers and supported semantic values.", nameof(o));
+        if (o.StyleClassMappings is { } classes) StyleClassMap.Validate(classes);
     }
 
     private static bool HasPositiveLimits(ConversionOptions o) =>

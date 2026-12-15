@@ -87,13 +87,15 @@ public class TextAndRevisionTests
     }
 
     [Fact]
-    public void DeferredNotesEquationsAndHeadersAreReportedWithoutLeakingContent()
+    public void MissingNotesEquationsAndHeadersAreReportedWithoutLeakingContent()
     {
         const string math = "http://schemas.openxmlformats.org/officeDocument/2006/math";
         var xml = $"<w:document xmlns:w=\"{W}\" xmlns:m=\"{math}\"><w:body>{P("before")}<w:p><w:r><w:footnoteReference w:id=\"1\"/><w:endnoteReference w:id=\"2\"/></w:r><m:oMath><m:r><m:t>equation</m:t></m:r></m:oMath></w:p>{P("after")}<w:sectPr><w:headerReference/></w:sectPr></w:body></w:document>";
         var result = new Converter().ConvertXml(xml);
-        Assert.Equal(3, result.Diagnostics.Count(d => d.Code == "CONTENT_OMITTED"));
+        Assert.Equal(1, result.Diagnostics.Count(d => d.Code == "CONTENT_OMITTED"));
+        Assert.Equal(2, result.Diagnostics.Count(d => d.Code == "NOTE_MISSING"));
         AssertDiagnostics(result, "HEADER_FOOTER_OMITTED");
+        Assert.DoesNotContain("<sup", result.Html);
         Assert.DoesNotContain("equation", result.Html);
         Assert.Contains("before", result.Html);
         Assert.Contains("after", result.Html);

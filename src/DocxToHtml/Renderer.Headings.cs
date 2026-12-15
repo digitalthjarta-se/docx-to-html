@@ -154,6 +154,7 @@ internal sealed partial class Renderer
     private void ApplyParagraphAttributes(XElement element, XElement p)
     {
         ApplyParagraphStyle(element, p);
+        AddStyleClass(element, ParagraphStyleId(p));
         if (Val(EffectiveProperty(p, "jc")) is { } align) element.SetAttributeValue("data-docx-align", align);
         if (IsOn(EffectiveProperty(p, "bidi"))) element.SetAttributeValue("dir", "rtl");
         if (IsOn(EffectiveProperty(p, "pageBreakBefore"))) element.SetAttributeValue("data-docx-page-break-before", "true");

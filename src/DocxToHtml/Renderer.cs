@@ -23,7 +23,7 @@ internal sealed partial class Renderer
 
     private static readonly HashSet<XName> HiddenBookmarkContainers = [W + "del", W + "moveFrom", W + "txbxContent"];
     private static readonly HashSet<XName> OmittedElements =
-        [W + "footnoteReference", W + "endnoteReference", W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
+        [W + "altChunk", W + "object", W + "pict", W + "txbxContent", Chart + "chart", Diagram + "relIds"];
     private static readonly HashSet<XName> HeaderFooterReferences = [W + "headerReference", W + "footerReference"];
 
     private readonly Dictionary<string, byte[]> parts;
@@ -66,6 +66,7 @@ internal sealed partial class Renderer
         var folder = slash < 0 ? "" : mainPart[..(slash + 1)];
         LoadRelationships(folder + "_rels/" + mainPart[(slash + 1)..] + ".rels");
         LoadStyles(RelatedXml("styles", folder + "styles.xml"));
+        LoadStyleClasses();
         numbering = RelatedXml("numbering", folder + "numbering.xml");
         theme = RelatedXml("theme", folder + "theme/theme1.xml");
     }
@@ -133,14 +134,20 @@ internal sealed partial class Renderer
 
     public ConversionResult Convert(XElement root)
     {
-        IndexSiblings(root);
-        AssignBookmarkIds(root);
+        LoadNotes(root);
+        var roots = NoteRoots.Prepend(root).ToList();
+        foreach (var part in roots) IndexSiblings(part);
+        AssignBookmarkIds(roots);
+        NumberNotes(root);
         var body = DocumentBody(root);
         var blocks = BodyBlocks(body);
         bodyBlocks = blocks.ToHashSet();
         bodyHeadingRanks = FindHeadings(blocks).ToDictionary(pair => blocks[pair.Key], pair => pair.Value);
         var output = RenderBody(body, blocks);
+        RenderNotes(output);
+        RemoveEmptyElements(output);
         ValidateTableMappings();
+        ReportUnmatchedStyleClasses();
         ReportOmittedContent(root);
         if (HasHeadersOrFooters(root)) Warn("HEADER_FOOTER_OMITTED", "Headers and footers are not converted.");
         return new ConversionResult(HtmlWriter.Write(output.Nodes()), output, assets.Values, diagnostics);
@@ -163,9 +170,11 @@ internal sealed partial class Renderer
         }
     }
 
-    private void AssignBookmarkIds(XElement root)
+    private void AssignBookmarkIds(List<XElement> roots)
     {
-        var names = VisibleBookmarkNames(root);
+        var referenced = ReferencedBookmarkText(roots);
+        var names = roots.SelectMany(VisibleBookmarkNames).Distinct(StringComparer.Ordinal)
+            .Where(name => !IsHiddenBookmark(name) || referenced.Contains(name, StringComparison.Ordinal)).ToList();
         foreach (var name in names.Where(IsPlainIdentifier))
         {
             bookmarkIds[name] = name;
@@ -180,6 +189,14 @@ internal sealed partial class Renderer
         .Select(e => (string?)e.Attribute(W + "name"))
         .Where(name => !string.IsNullOrEmpty(name)).Cast<string>()
         .Distinct(StringComparer.Ordinal).ToList();
+
+    /// <summary>Word hides bookmarks whose names start with an underscore (_Hlk, _GoBack, _Toc, _Ref).</summary>
+    private static bool IsHiddenBookmark(string name) => name.StartsWith('_');
+
+    /// <summary>Hyperlink anchors and field instructions that may refer to a bookmark by name.</summary>
+    private static string ReferencedBookmarkText(IEnumerable<XElement> roots) => string.Join("\n", roots.SelectMany(root =>
+        root.DescendantsAndSelf().SelectMany(e => e.Name == W + "instrText" ? [e.Value] :
+            new[] { (string?)e.Attribute(W + "anchor"), (string?)e.Attribute(W + "instr") }.OfType<string>())));
 
     private static bool IsPlainIdentifier(string name) => !name.Any(c => char.IsWhiteSpace(c) || char.IsControl(c));
 
@@ -269,6 +286,9 @@ internal sealed partial class Renderer
         inferenceWork += amount;
         if (inferenceWork > options.MaxInferenceWork) throw new InvalidDataException("Inference work limit exceeded.");
     }
+
+    private void Info(string code, string message) =>
+        diagnostics.Add(new(code, DiagnosticSeverity.Info, message, mainPart));
 
     private void Warn(string code, string message, XElement? element = null) =>
         diagnostics.Add(new(code, DiagnosticSeverity.Warning, message, mainPart, element is null ? null : ElementPath(element)));

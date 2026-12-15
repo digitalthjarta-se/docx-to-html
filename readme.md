@@ -10,7 +10,7 @@ dotnet run --project src/DocxToHtml.Cli -- input.docx --output output.zip --mode
 dotnet run --project src/DocxToHtml.Cli -- input.docx --mode inline --stdout > output.html
 ```
 
-`--mode files` is the default and writes HTML and, when needed, an `output.assets` directory. `--mode inline` embeds images as data URLs; `--mode zip` writes an archive containing `index.html`, assets and `report.json`. `--full-document` adds HTML5 scaffolding; `--language` and `--title` supply optional document metadata. `--semantic-formatting` maps bold/italic to `strong`/`em`; otherwise they are inert metadata. `--no-inference` disables heading, typed-list and table inference. Existing files are not overwritten unless `--overwrite` is given. Diagnostics go to stderr; `--stdout` requires inline mode. Exit codes: 0 success (including warnings), 1 conversion/export error, 2 invalid invocation.
+`--mode files` is the default and writes HTML and, when needed, an `output.assets` directory. `--mode inline` embeds images as data URLs; `--mode zip` writes an archive containing `index.html`, assets and `report.json`. `--full-document` adds HTML5 scaffolding; `--language` and `--title` supply optional document metadata. `--semantic-formatting` maps bold/italic to `strong`/`em`; otherwise they are inert metadata. `--no-inference` disables heading, typed-list and table inference. `--style-classes map.json` adds CSS classes from Word style names (see Style classes). Existing files are not overwritten unless `--overwrite` is given. Diagnostics go to stderr; `--stdout` requires inline mode. Exit codes: 0 success (including warnings), 1 conversion/export error, 2 invalid invocation.
 
 ## Library
 
@@ -35,7 +35,15 @@ var result = converter.ConvertXml(xml, supportingParts: parts,
 string html = Exporter.Html(result, assetUrl: asset => "https://cdn.example/" + asset.Name);
 ```
 
-The converter preserves inserted/moved-to content and omits deleted/moved-from content. It recognizes explicit heading outline levels, inherited paragraph styles, common Word numbering, explicit repeated table headers, horizontal and vertical merges (including consistent combined legacy merges), bookmarks, safe links, and embedded PNG/JPEG/GIF/WebP images. Missing image descriptions are reported; only explicit decorative intent generates empty alt text. Word section boundaries and explicit page breaks are retained as inert metadata. Diagnostics carry stable codes, severity, part and element location when available; they are advisory, not an accessibility certification.
+The converter preserves inserted/moved-to content and omits deleted/moved-from content. It recognizes explicit heading outline levels, inherited paragraph styles, common Word numbering, explicit repeated table headers, horizontal and vertical merges (including consistent combined legacy merges), bookmarks, safe links, and embedded PNG/JPEG/GIF/WebP images. Missing image descriptions are reported; only explicit decorative intent generates empty alt text. Word section boundaries and explicit page breaks are retained as inert metadata.
+
+Headings that carry Word numbering are rendered as headings, not list items, with the computed number (for example `1.2`) as visible text in `<span data-docx-list-label>`. Empty paragraphs and formatting spans that Word uses only for spacing are dropped, as are sections left empty. Hidden Word bookmarks (names starting with `_`, such as `_Hlk` and `_GoBack`) are kept only when a link or field refers to them. Diagnostics carry stable codes, severity, part and element location when available; they are advisory, not an accessibility certification.
+
+### Footnotes, endnotes and cross-references
+
+Footnote and endnote references become links (`<a role="doc-noteref" href="#docx-fn-1">`) to the notes, which are collected last in the HTML in `<section data-docx-notes="footnotes" role="doc-endnotes">` (then `"endnotes"`) as an ordered list. Each note has a back link (`role="doc-backlink"`) to its first reference. Notes are numbered in the order they are first referenced. The format and start number come from the final section's `footnotePr`/`endnotePr`, otherwise from document settings; Word's defaults are decimal footnotes and lower-roman endnotes. Custom note marks (`customMarkFollows`) keep their text and do not consume a number. Links and images inside notes use the note part's own relationships. A reference to a note that is not in the package gives `NOTE_MISSING`.
+
+`REF`, `PAGEREF` and `NOTEREF` fields link to their bookmark, with or without `\h`; the displayed result is kept as link text. A `NOTEREF` whose bookmark holds a note reference links straight to the note. Fields and hyperlinks inside another link are not linked again, so table-of-contents page numbers do not produce nested links.
 
 For tables with known semantics, `ConversionOptions.TableMappings` maps a one-based table number in document order (including nested tables) to `new TableMapping(HeaderRows: 2, FooterRows: 1, FirstColumnHeaders: true)`. Omitted mapping fields retain normal detection; explicit repeated Word header rows are never removed by a mapping. Rectangular grids receive deterministic header IDs and `headers` associations; irregular grids are reported for review.
 
@@ -45,9 +53,19 @@ For character styles with known meaning, set `InlineStyleMappings` to map Word s
 
 `data-docx-size` retains Word's half-point value; color is an RGB hex value where resolved. Breaks use `data-docx-break="page"` or `"column"`, paragraph page-break-before uses `data-docx-page-break-before`, and section wrappers have `data-docx-section` and, when supplied, `data-docx-section-break`.
 
+### Style classes
+
+`ConversionOptions.StyleClassMappings` maps Word style names to CSS class names. The CLI takes the same map as a JSON file with `--style-classes map.json`; library callers can use `StyleClassMap.Parse(json)`.
+
+```json
+{ "Heading 1": "title", "Fakta ruta": "fact-box", "Viktigt ord": "key-term", "Prislista": "prices" }
+```
+
+A key matches a style's name as stored in the document or its style ID, ignoring case and whitespace, so `"Heading 1"`, `"heading 1"` and `"Heading1"` are the same key. In Swedish Word, built-in styles are stored under English names (`heading 1`) with localized IDs (`Rubrik1`), so both `"Heading 1"` and `"Rubrik 1"` work. Paragraph styles (including the default paragraph style) put the class on the paragraph or heading element, character styles on the run's `span`, and table styles on `table`. Only the style applied directly is mapped; inherited (`basedOn`) styles are not. A value may hold several space-separated classes. The converter adds `class` attributes only; it generates no CSS. `data-docx-style` is still emitted. A key that matches no style in the document gives an Info diagnostic `STYLE_CLASS_UNMATCHED`. Empty keys or values, duplicate keys and values containing quotes, `<`, `>`, `&` or control characters are rejected with `ArgumentException` (CLI exit code 2).
+
 ### Diagnostics
 
-Diagnostics have a stable code, severity, message, source part, and element path where available. Inference uses `HEADING_INFERRED`, `LIST_INFERRED`, `LIST_CONTINUATION_INFERRED` and `TABLE_*_INFERRED`; heading accessibility issues use `HEADING_GAP` and `HEADING_REPEATED_H1`. Missing or unrepresentable structure uses `STYLE_MISSING`, `STYLE_CYCLE`, `NUMBERING_MISSING`, `NUMBERING_FORMAT`, `NUMBERING_PATTERN`, `LIST_LEVEL_GAP`, `TABLE_GRID_INVALID`, `TABLE_MERGE_*`, `TABLE_COMPLEX_HEADERS`, and `TABLE_STYLE_PARTIAL`. Links, fields and bookmarks use `LINK_BLOCKED`, `FIELD_*` and `BOOKMARK_*`; images use `IMAGE_MISSING`, `IMAGE_UNSUPPORTED` and `IMAGE_ALT_MISSING`. Deferred or unhandled content uses `CONTENT_OMITTED`, `BLOCK_OMITTED`, `INLINE_OMITTED`, `INLINE_WRAPPER_UNSUPPORTED`, and `HEADER_FOOTER_OMITTED`; unresolved package/theme information uses `RELATIONSHIP_UNSUPPORTED` and `THEME_*_UNRESOLVED`. Fatal input, resource and export failures throw exceptions rather than returning a successful result.
+Diagnostics have a stable code, severity, message, source part, and element path where available. Inference uses `HEADING_INFERRED`, `LIST_INFERRED`, `LIST_CONTINUATION_INFERRED` and `TABLE_*_INFERRED`; heading accessibility issues use `HEADING_GAP` and `HEADING_REPEATED_H1`. Missing or unrepresentable structure uses `STYLE_MISSING`, `STYLE_CYCLE`, `NUMBERING_MISSING`, `NUMBERING_FORMAT`, `NUMBERING_PATTERN`, `LIST_LEVEL_GAP`, `TABLE_GRID_INVALID`, `TABLE_MERGE_*`, `TABLE_COMPLEX_HEADERS`, and `TABLE_STYLE_PARTIAL`. Links, fields and bookmarks use `LINK_BLOCKED`, `FIELD_*` and `BOOKMARK_*`; notes use `NOTE_MISSING`; images use `IMAGE_MISSING`, `IMAGE_UNSUPPORTED` and `IMAGE_ALT_MISSING`. Deferred or unhandled content uses `CONTENT_OMITTED`, `BLOCK_OMITTED`, `INLINE_OMITTED`, `INLINE_WRAPPER_UNSUPPORTED`, and `HEADER_FOOTER_OMITTED`; unresolved package/theme information uses `RELATIONSHIP_UNSUPPORTED` and `THEME_*_UNRESOLVED`. Fatal input, resource and export failures throw exceptions rather than returning a successful result.
 
 ## Inference and limits
 
@@ -61,7 +79,7 @@ By default, package input and total expanded parts are limited to 100 MiB, indiv
 - Irregular table grids and some complex merged-cell relationships are not fully supported; affected headers are diagnosed for manual review.
 - Formatting resolution covers document defaults, direct and named-style properties and bold/italic toggles, but not every Word theme or inheritance rule.
 - Simple and paragraph-contained complex hyperlink fields are recognized; other fields retain displayed text but are not evaluated. Some unsupported inline or embedded constructs can be omitted. Existing raster previews of VML objects are retained where available; object behavior is not.
-- Headers/footers, notes, text boxes, equations, pagination and active/vector content are not converted. Omission diagnostics are emitted where detected. Style, numbering, relationship and image recovery is best-effort, not a guarantee of all OOXML variants.
+- Headers/footers, text boxes, equations, pagination and active/vector content are not converted. Omission diagnostics are emitted where detected. Style, numbering, relationship and image recovery is best-effort, not a guarantee of all OOXML variants.
 - HTML whitespace collapses normally when displayed without a caller-supplied stylesheet. DOCX visual layout is not reproduced.
 - The synthetic test suite covers supported feature families and diagnosed limitations; it does not establish universal DOCX compatibility or accessibility.
 
