@@ -55,22 +55,34 @@ public static class Exporter
         var assetDirName = Path.GetFileNameWithoutExtension(path) + ".assets";
         var assetDir = Path.Combine(directory, assetDirName);
         var files = result.Assets.Select(a => (Asset: a, Path: Path.Combine(assetDir, Path.GetFileName(a.Name)))).ToList();
+        if (new FileInfo(path).LinkTarget is not null || new DirectoryInfo(assetDir).LinkTarget is not null ||
+            files.Any(f => new FileInfo(f.Path).LinkTarget is not null))
+            throw new IOException("Output paths cannot be symbolic links.");
         if (!options.Overwrite && (File.Exists(path) || files.Any(f => File.Exists(f.Path))))
             throw new IOException("An output file already exists; enable overwrite to replace it.");
-        if (Directory.Exists(assetDir) && (File.GetAttributes(assetDir) & FileAttributes.ReparsePoint) != 0)
-            throw new IOException("Asset directory cannot be a symbolic link.");
         var html = Html(result, options, a => Uri.EscapeDataString(assetDirName) + "/" + Uri.EscapeDataString(Path.GetFileName(a.Name)));
-        if (files.Count > 0) Directory.CreateDirectory(assetDir);
-        foreach (var file in files)
+        var staged = new List<(string Temporary, string Destination)>();
+        try
         {
-            if (File.Exists(file.Path) && (File.GetAttributes(file.Path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Asset cannot be a symbolic link.");
-            using var stream = new FileStream(file.Path, options.Overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
-            stream.Write(file.Asset.Bytes.AsSpan());
+            foreach (var file in files)
+            {
+                var temporary = Path.Combine(directory, ".docx-to-html-" + Guid.NewGuid().ToString("N") + ".tmp");
+                staged.Add((temporary, file.Path));
+                using var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write);
+                stream.Write(file.Asset.Bytes.AsSpan());
+            }
+            var htmlTemporary = Path.Combine(directory, ".docx-to-html-" + Guid.NewGuid().ToString("N") + ".tmp");
+            staged.Add((htmlTemporary, path));
+            using (var stream = new FileStream(htmlTemporary, FileMode.CreateNew, FileAccess.Write))
+            using (var writer = new StreamWriter(stream, new UTF8Encoding(false))) writer.Write(html);
+            if (files.Count > 0) Directory.CreateDirectory(assetDir);
+            foreach (var file in staged) File.Move(file.Temporary, file.Destination, options.Overwrite);
         }
-        if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) throw new IOException("Output cannot be a symbolic link.");
-        using var output = new FileStream(path, options.Overwrite ? FileMode.Create : FileMode.CreateNew, FileAccess.Write);
-        using var writer = new StreamWriter(output, new UTF8Encoding(false));
-        writer.Write(html);
+        finally
+        {
+            foreach (var file in staged)
+                if (File.Exists(file.Temporary)) File.Delete(file.Temporary);
+        }
     }
 
     public static byte[] Zip(ConversionResult result, ExportOptions? options = null)

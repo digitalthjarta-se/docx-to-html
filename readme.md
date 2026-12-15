@@ -1,1 +1,68 @@
-Hello
+# DOCX to semantic HTML
+
+A .NET 10 library and command-line tool for converting WordprocessingML to HTML without Word, network access, inline styles, or generated CSS. Conversion is best-effort: inspect diagnostics and review the HTML before publishing. Complex structures and formatting have limitations described below.
+
+## CLI
+
+```sh
+dotnet run --project src/DocxToHtml.Cli -- input.docx --output output.html
+dotnet run --project src/DocxToHtml.Cli -- input.docx --output output.zip --mode zip --report report.json
+dotnet run --project src/DocxToHtml.Cli -- input.docx --mode inline --stdout > output.html
+```
+
+`--mode files` is the default and writes HTML and, when needed, an `output.assets` directory. `--mode inline` embeds images as data URLs; `--mode zip` writes an archive containing `index.html`, assets and `report.json`. `--full-document` adds HTML5 scaffolding; `--language` and `--title` supply optional document metadata. `--semantic-formatting` maps bold/italic to `strong`/`em`; otherwise they are inert metadata. `--no-inference` disables heading, typed-list and table inference. Existing files are not overwritten unless `--overwrite` is given. Diagnostics go to stderr; `--stdout` requires inline mode. Exit codes: 0 success (including warnings), 1 conversion/export error, 2 invalid invocation.
+
+## Library
+
+```csharp
+using DocxToHtml;
+
+var converter = new Converter();
+ConversionResult result = converter.ConvertFile("input.docx");
+foreach (var diagnostic in result.Diagnostics)
+    Console.Error.WriteLine($"{diagnostic.Code}: {diagnostic.Message}");
+
+Exporter.WriteFiles(result, "output.html");
+string selfContained = Exporter.InlineHtml(result);
+byte[] archive = Exporter.Zip(result);
+```
+
+`ConvertStream` leaves the caller's stream open. `ConvertXml` accepts a WordprocessingML document, body, paragraph or table, optionally with `SupportingPart` values using package-relative paths. `ConvertFlatOpc` accepts a Flat OPC string. The conversion methods accept `ConversionOptions` and a cancellation token; they perform no output writes. `ConversionResult.Html` is a fragment referencing `Assets` by deterministic paths. Assets and diagnostics are immutable. `Exporter.Html` accepts an asset-URL callback for caller-managed hosting, and `ExportOptions` controls full-document output and overwriting.
+
+```csharp
+var result = converter.ConvertXml(xml, supportingParts: parts,
+    options: new ConversionOptions { InferHeadings = false });
+string html = Exporter.Html(result, assetUrl: asset => "https://cdn.example/" + asset.Name);
+```
+
+The converter preserves inserted/moved-to content and omits deleted/moved-from content. It recognizes explicit heading outline levels, inherited paragraph styles, common Word numbering, explicit repeated table headers, horizontal and vertical merges (including consistent combined legacy merges), bookmarks, safe links, and embedded PNG/JPEG/GIF/WebP images. Missing image descriptions are reported; only explicit decorative intent generates empty alt text. Word section boundaries and explicit page breaks are retained as inert metadata. Diagnostics carry stable codes, severity, part and element location when available; they are advisory, not an accessibility certification.
+
+For tables with known semantics, `ConversionOptions.TableMappings` maps a one-based table number in document order (including nested tables) to `new TableMapping(HeaderRows: 2, FooterRows: 1, FirstColumnHeaders: true)`. Omitted mapping fields retain normal detection; explicit repeated Word header rows are never removed by a mapping. Rectangular grids receive deterministic header IDs and `headers` associations; irregular grids are reported for review.
+
+Formatting is represented by a curated set of `data-docx-*` attributes: style, alignment, font, size, color, highlight, underline, bold and italic. Language and direction use HTML `lang` and `dir`. Explicit headings take precedence over inference; deeper levels use `role="heading"` and `aria-level`. Heading gaps and repeated h1 elements are reported.
+
+For character styles with known meaning, set `InlineStyleMappings` to map Word style IDs to `InlineSemanticStyle.Strong`, `Emphasis`, or both. The closest mapped style in the inheritance chain wins; `None` explicitly suppresses an inherited mapping. These mappings are independent of `SemanticBoldItalic`, which also maps visually bold or italic runs.
+
+`data-docx-size` retains Word's half-point value; color is an RGB hex value where resolved. Breaks use `data-docx-break="page"` or `"column"`, paragraph page-break-before uses `data-docx-page-break-before`, and section wrappers have `data-docx-section` and, when supplied, `data-docx-section-break`.
+
+### Diagnostics
+
+Diagnostics have a stable code, severity, message, source part, and element path where available. Inference uses `HEADING_INFERRED`, `LIST_INFERRED`, `LIST_CONTINUATION_INFERRED` and `TABLE_*_INFERRED`; heading accessibility issues use `HEADING_GAP` and `HEADING_REPEATED_H1`. Missing or unrepresentable structure uses `STYLE_MISSING`, `STYLE_CYCLE`, `NUMBERING_MISSING`, `NUMBERING_FORMAT`, `NUMBERING_PATTERN`, `LIST_LEVEL_GAP`, `TABLE_GRID_INVALID`, `TABLE_MERGE_*`, `TABLE_COMPLEX_HEADERS`, and `TABLE_STYLE_PARTIAL`. Links, fields and bookmarks use `LINK_BLOCKED`, `FIELD_*` and `BOOKMARK_*`; images use `IMAGE_MISSING`, `IMAGE_UNSUPPORTED` and `IMAGE_ALT_MISSING`. Deferred or unhandled content uses `CONTENT_OMITTED`, `BLOCK_OMITTED`, `INLINE_OMITTED`, `INLINE_WRAPPER_UNSUPPORTED`, and `HEADER_FOOTER_OMITTED`; unresolved package/theme information uses `RELATIONSHIP_UNSUPPORTED` and `THEME_*_UNRESOLVED`. Fatal input, resource and export failures throw exceptions rather than returning a successful result.
+
+## Inference and limits
+
+Inference is deterministic but intentionally conservative and can be disabled. A heading candidate must be a short, bold paragraph between paragraphs, with a font size at least 1.25 times the median of available paragraph sizes. Its rank uses the nearest comparable explicit heading-size anchor when available. Otherwise, candidate sizes form descending clusters: the largest is h1, a size at most 90% of the current cluster's largest starts the next rank, up to level 9. Body ranks are determined across Word section boundaries; table text does not affect them. Typed lists require at least two consecutive markers with matching punctuation and indentation, and consecutive numbers for ordered lists. Common numeric dates, English month names, and month-name dates with a year are excluded; other ambiguous date formats can still need review. An explicitly indented paragraph or table may be attached to a preceding list item when its indentation matches the list level; this is reported. Table header inference requires a short bold first row distinct from data cells; row headers require distinct bold first-column cells. A footer requires a distinct bold last row with a `total`, `sum` or `subtotal` label. Explicit structure takes precedence. These rules cannot prove authorial intent.
+
+By default, package input and total expanded parts are limited to 100 MiB, individual images to 20 MiB, XML to 10 Mi characters, XML depth to 128, part count to 1,000, table columns to 4,096, and structural-block/style traversal work to 1,000,000 units. Positive limits can be adjusted with `ConversionOptions`. DTDs and external entities are prohibited. Conversion never downloads external images or executes embedded content. Export URLs are checked for unsafe schemes, and output paths cannot be symbolic links. Export is not a transaction: an I/O failure can leave files already written.
+
+## Known limitations
+
+- Complex numbering formats and list continuations without corroborating indentation are not fully represented.
+- Irregular table grids and some complex merged-cell relationships are not fully supported; affected headers are diagnosed for manual review.
+- Formatting resolution covers document defaults, direct and named-style properties and bold/italic toggles, but not every Word theme or inheritance rule.
+- Simple and paragraph-contained complex hyperlink fields are recognized; other fields retain displayed text but are not evaluated. Some unsupported inline or embedded constructs can be omitted. Existing raster previews of VML objects are retained where available; object behavior is not.
+- Headers/footers, notes, text boxes, equations, pagination and active/vector content are not converted. Omission diagnostics are emitted where detected. Style, numbering, relationship and image recovery is best-effort, not a guarantee of all OOXML variants.
+- HTML whitespace collapses normally when displayed without a caller-supplied stylesheet. DOCX visual layout is not reproduced.
+- The synthetic test suite covers supported feature families and diagnosed limitations; it does not establish universal DOCX compatibility or accessibility.
+
+Build and run tests with `dotnet build` and `dotnet test`.

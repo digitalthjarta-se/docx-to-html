@@ -22,19 +22,24 @@ public sealed class Converter
     {
         options ??= new();
         Validate(options);
+        cancellationToken.ThrowIfCancellationRequested();
         using var data = new MemoryStream();
         CopyBounded(stream, data, options.MaxPackageBytes, cancellationToken);
+        if (data.Length >= 8 && data.GetBuffer().AsSpan(0, 8).SequenceEqual(new byte[] { 0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1 }))
+            throw new InvalidDataException("Encrypted or legacy binary documents are not supported; provide an unencrypted DOCX.");
         data.Position = 0;
         var parts = ReadPackage(data, options, cancellationToken);
         data.Position = 0;
-        using (WordprocessingDocument.Open(data, false)) { }
-        return ConvertParts(parts, options, cancellationToken);
+        using var document = WordprocessingDocument.Open(data, false);
+        var main = document.MainDocumentPart ?? throw new InvalidDataException("DOCX has no main document part.");
+        return ConvertParts(parts, options, cancellationToken, NormalizePart(main.Uri.OriginalString));
     }
 
     public ConversionResult ConvertFlatOpc(string xml, ConversionOptions? options = null, CancellationToken cancellationToken = default)
     {
         options ??= new();
         Validate(options);
+        cancellationToken.ThrowIfCancellationRequested();
         var root = Parse(xml, options).Root;
         if (root?.Name != Pkg + "package") throw new InvalidDataException("Expected a Flat OPC package.");
         var parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
@@ -58,6 +63,7 @@ public sealed class Converter
     {
         options ??= new();
         Validate(options);
+        cancellationToken.ThrowIfCancellationRequested();
         var parts = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
         if (supportingParts is not null)
         {
@@ -71,31 +77,60 @@ public sealed class Converter
             }
         }
         var root = Parse(xml, options).Root ?? throw new InvalidDataException("Missing XML root.");
-        return Render(root, parts, options, cancellationToken);
+        return Render(root, parts, "word/document.xml", options, cancellationToken);
     }
 
-    private static ConversionResult ConvertParts(Dictionary<string, byte[]> parts, ConversionOptions options, CancellationToken token)
+    private static ConversionResult ConvertParts(Dictionary<string, byte[]> parts, ConversionOptions options, CancellationToken token, string? sdkMainPart = null)
     {
-        if (!parts.TryGetValue("word/document.xml", out var xml)) throw new InvalidDataException("Missing word/document.xml.");
-        return Render(Parse(System.Text.Encoding.UTF8.GetString(xml), options).Root!, parts, options, token);
+        string main = "word/document.xml";
+        if (parts.TryGetValue("_rels/.rels", out var packageRelationships))
+        {
+            XNamespace rel = "http://schemas.openxmlformats.org/package/2006/relationships";
+            var relationship = Parse(packageRelationships, options).Root?.Elements(rel + "Relationship")
+                .FirstOrDefault(e => ((string?)e.Attribute("Type"))?.EndsWith("/officeDocument", StringComparison.Ordinal) == true);
+            if (relationship is not null)
+            {
+                if ((string?)relationship.Attribute("TargetMode") == "External") throw new InvalidDataException("External document part is not supported.");
+                main = ResolvePart("", (string?)relationship.Attribute("Target") ?? throw new InvalidDataException("Missing document target."));
+            }
+        }
+        if (sdkMainPart is not null && !string.Equals(main, sdkMainPart, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("Document package relationships are inconsistent.");
+        if (!parts.TryGetValue(main, out var xml)) throw new InvalidDataException("Missing document part.");
+        return Render(Parse(xml, options).Root!, parts, main, options, token);
     }
 
-    private static ConversionResult Render(XElement root, Dictionary<string, byte[]> parts, ConversionOptions options, CancellationToken token)
+    private static ConversionResult Render(XElement root, Dictionary<string, byte[]> parts, string mainPart, ConversionOptions options, CancellationToken token)
     {
+        if (root.Name.NamespaceName == "http://schemas.microsoft.com/office/word/2003/wordml")
+            throw new InvalidDataException("Word 2003 XML is not supported; provide WordprocessingML or DOCX.");
         if (root.Name != W + "document" && root.Name != W + "body" && root.Name != W + "p" && root.Name != W + "tbl")
             throw new InvalidDataException("Expected a WordprocessingML document, body, paragraph, or table.");
-        return new Renderer(parts, options, token).Convert(root);
+        return new Renderer(parts, mainPart, options, token).Convert(root);
     }
 
     internal static XDocument Parse(string xml, ConversionOptions options)
     {
         if (xml.Length > options.MaxXmlCharacters) throw new InvalidDataException("XML character limit exceeded.");
-        using var text = new StringReader(xml);
-        using var reader = XmlReader.Create(text, new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = options.MaxXmlCharacters });
-        var doc = XDocument.Load(reader);
-        if (doc.Root is not null && doc.Root.DescendantsAndSelf().Any(e => e.Ancestors().Take(options.MaxXmlDepth).Count() >= options.MaxXmlDepth))
-            throw new InvalidDataException("XML depth limit exceeded.");
-        return doc;
+        return ReadXml(() => XmlReader.Create(new StringReader(xml), XmlSettings(options)), options);
+    }
+
+    internal static XDocument Parse(byte[] xml, ConversionOptions options)
+    {
+        return ReadXml(() => XmlReader.Create(new MemoryStream(xml, writable: false), XmlSettings(options)), options);
+    }
+
+    private static XmlReaderSettings XmlSettings(ConversionOptions options) =>
+        new() { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = options.MaxXmlCharacters, CloseInput = true };
+
+    private static XDocument ReadXml(Func<XmlReader> createReader, ConversionOptions options)
+    {
+        using (var preflight = createReader())
+            while (preflight.Read())
+                if (preflight.NodeType == XmlNodeType.Element && preflight.Depth >= options.MaxXmlDepth)
+                    throw new InvalidDataException("XML depth limit exceeded.");
+        using var reader = createReader();
+        return XDocument.Load(reader);
     }
 
     private static Dictionary<string, byte[]> ReadPackage(Stream input, ConversionOptions options, CancellationToken token)
@@ -140,9 +175,34 @@ public sealed class Converter
         return name;
     }
 
+    internal static string ResolvePart(string source, string target)
+    {
+        if (string.IsNullOrEmpty(target) || target.Contains('\\') || target.Contains('?') || target.Contains('#') ||
+            target.StartsWith("//", StringComparison.Ordinal) || (!target.StartsWith('/') && Uri.TryCreate(target, UriKind.Absolute, out _)))
+            throw new InvalidDataException("Invalid package relationship target.");
+        var segments = new List<string>();
+        if (!target.StartsWith('/'))
+            segments.AddRange(source.Split('/').SkipLast(1).Where(s => s.Length > 0));
+        foreach (var segment in Uri.UnescapeDataString(target).TrimStart('/').Split('/'))
+        {
+            if (segment == ".") continue;
+            if (segment == "..")
+            {
+                if (segments.Count == 0) throw new InvalidDataException("Package relationship escapes the package.");
+                segments.RemoveAt(segments.Count - 1);
+            }
+            else if (segment.Length == 0 || segment.Contains('\\') || segment.Contains('/')) throw new InvalidDataException("Invalid package relationship target.");
+            else segments.Add(segment);
+        }
+        return NormalizePart(string.Join('/', segments));
+    }
+
     private static void Validate(ConversionOptions o)
     {
-        if (o.MaxPackageBytes <= 0 || o.MaxXmlCharacters <= 0 || o.MaxParts <= 0 || o.MaxXmlDepth <= 0 || o.MaxAssetBytes <= 0)
+        if (o.MaxPackageBytes <= 0 || o.MaxXmlCharacters <= 0 || o.MaxParts <= 0 || o.MaxXmlDepth <= 0 || o.MaxTableColumns <= 0 || o.MaxAssetBytes <= 0 || o.MaxInferenceWork <= 0)
             throw new ArgumentOutOfRangeException(nameof(o), "Resource limits must be positive.");
+        if (o.InlineStyleMappings is not null && o.InlineStyleMappings.Any(entry =>
+            string.IsNullOrWhiteSpace(entry.Key) || (entry.Value & ~(InlineSemanticStyle.Strong | InlineSemanticStyle.Emphasis)) != 0))
+            throw new ArgumentException("Inline style mappings must have nonempty style identifiers and supported semantic values.", nameof(o));
     }
 }

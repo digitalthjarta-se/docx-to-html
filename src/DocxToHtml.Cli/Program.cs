@@ -43,8 +43,10 @@ static int Run(string[] args)
 
     try
     {
+        if ((output is not null && new FileInfo(output).LinkTarget is not null) || (report is not null && new FileInfo(report).LinkTarget is not null))
+            throw new IOException("Output paths cannot be symbolic links.");
         if (report is not null && File.Exists(report) && !overwrite) throw new IOException("Report exists; use --overwrite.");
-        var result = new Converter().ConvertFile(input!, new ConversionOptions { InferHeadings = infer, InferTypedLists = infer, SemanticBoldItalic = semantic });
+        var result = new Converter().ConvertFile(input!, new ConversionOptions { InferHeadings = infer, InferTypedLists = infer, InferListContinuations = infer, InferTableSemantics = infer, SemanticBoldItalic = semantic });
         var export = new ExportOptions { FullDocument = full, Language = language, Title = title, Overwrite = overwrite };
         foreach (var diagnostic in result.Diagnostics) Console.Error.WriteLine($"{diagnostic.Severity} {diagnostic.Code}: {diagnostic.Message} ({diagnostic.Location})");
         if (stdout) Console.Out.Write(Exporter.InlineHtml(result, export));
