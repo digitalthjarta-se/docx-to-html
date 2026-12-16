@@ -2,6 +2,14 @@
 
 A .NET 10 library and command-line tool for converting WordprocessingML to HTML without Word, network access, inline styles, or generated CSS. Conversion is best-effort: inspect diagnostics and review the HTML before publishing. Complex structures and formatting have limitations described below.
 
+## Documentation
+
+- [Getting started](docs/getting-started.md): install, first conversion, what the HTML looks like.
+- [Command line](docs/cli.md): all options, output modes, batch conversion, exit codes.
+- [Library](docs/library.md): files and streams, ASP.NET Core, image hosting, diagnostics, options.
+- [Style classes](docs/style-classes.md): mapping Word styles to CSS classes.
+- [HTML output](docs/html-output.md): elements, `data-docx-*` attributes and a starter stylesheet.
+
 ## Installation
 
 Both packages are on nuget.org and require .NET 10.
